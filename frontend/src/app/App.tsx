@@ -1,9 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { AiDraftRequirement, Report, SpecDocument, SpecSummary } from "../types";
+import type { AiDraftRequirement, ProjectRules, Report, SpecDocument, SpecSummary } from "../types";
 import { api } from "../api";
 import { Editor } from "../features/editor/Editor";
 import { ReportView } from "../features/report/ReportView";
-import { AiPanel } from "../features/ai/AiPanel";
 
 function nextRequirementId(doc: SpecDocument): string {
   const words = doc.id.split("-").filter(Boolean);
@@ -49,7 +48,19 @@ export function App() {
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [armedDeleteSpec, setArmedDeleteSpec] = useState<string | null>(null);
-  const [aiOpen, setAiOpen] = useState(false);
+  const [focusGroupId, setFocusGroupId] = useState<string | null>(null);
+  const [selected, setSelected] = useState<{ kind: "group" | "requirement"; id: string } | null>(null);
+  const [theme, setTheme] = useState<string>(() => {
+    try {
+      return localStorage.getItem("specman-theme")
+        ?? (window.matchMedia?.("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+    } catch { return "light"; }
+  });
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    try { localStorage.setItem("specman-theme", theme); } catch { /* private mode */ }
+  }, [theme]);
 
   const docRef = useRef<SpecDocument | null>(null);
   const saveTimer = useRef<number | undefined>(undefined);
@@ -160,6 +171,7 @@ export function App() {
       description: current.description ?? "",
       nodes: current.nodes,
       clientSeq: nextSeq(),
+      projectRules: current.projectRules ?? { runtimes: [], libraries: [], tools: [], skills: [], notes: "" },
     });
     navigator.sendBeacon(
       `/api/v1/specifications/${encodeURIComponent(current.id)}/save`,
@@ -287,7 +299,16 @@ export function App() {
     handleChange(next);
   }
 
-  function insertDraft(draft: AiDraftRequirement) {
+  function applyRules(rules: ProjectRules) {
+    const current = docRef.current;
+    if (!current) return;
+    const next = structuredClone(current) as SpecDocument;
+    next.projectRules = rules;
+    handleChange(next);
+    setBanner({ kind: "ok", text: "Project rules updated — they autosave like everything else." });
+  }
+
+  function insertDraft(draft: AiDraftRequirement, groupId?: string) {
     const current = docRef.current;
     if (!current || !draft.title) return;
     const next = structuredClone(current) as SpecDocument;
@@ -305,11 +326,47 @@ export function App() {
         id: nextCriterionId(reqId, req.acceptanceCriteria.map((c) => c.id)),
         description,
       });
-    const firstGroup = next.nodes.find((n) => n.type === "group");
-    if (firstGroup?.type === "group") firstGroup.children.push(req);
+    const findGroup = (nodes: SpecDocument["nodes"]): Extract<SpecDocument["nodes"][number], { type: "group" }> | null => {
+      for (const n of nodes) {
+        if (n.type !== "group") continue;
+        if (groupId && n.id === groupId) return n;
+        const inner = findGroup(n.children);
+        if (inner) return inner;
+      }
+      return null;
+    };
+    const targetGroup = (groupId ? findGroup(next.nodes) : null)
+      ?? next.nodes.find((n) => n.type === "group");
+    if (targetGroup?.type === "group") targetGroup.children.push(req);
     else next.nodes.push(req);
     handleChange(next);
     setBanner({ kind: "ok", text: `Inserted drafted requirement ${reqId}. It autosaves like any other edit.` });
+  }
+
+  function addRequirementToGroup(groupId: string) {
+    const current = docRef.current;
+    if (!current) return;
+    const next = structuredClone(current) as SpecDocument;
+    const reqId = nextRequirementId(next);
+    const findGroup = (nodes: SpecDocument["nodes"]): Extract<SpecDocument["nodes"][number], { type: "group" }> | null => {
+      for (const n of nodes) {
+        if (n.type !== "group") continue;
+        if (n.id === groupId) return n;
+        const inner = findGroup(n.children);
+        if (inner) return inner;
+      }
+      return null;
+    };
+    const group = findGroup(next.nodes);
+    if (!group) return;
+    group.children.push({
+      type: "requirement", id: reqId, title: "", description: "",
+      verificationMode: "automated", acceptanceCriteria: [],
+    });
+    handleChange(next);
+    setSelected({ kind: "requirement", id: reqId });
+    setFocusGroupId(null);
+    setFocusReqId(reqId);
   }
 
   function openRequirement(specId: string, requirementId: string) {
@@ -326,68 +383,63 @@ export function App() {
 
   return (
     <div className="layout">
-      <aside className="sidebar" aria-label="Specifications">
-        <div className="project-name"><span className="project-mark">S</span><span>{projectName}</span></div>
-        <div className="side-label">Specifications</div>
+            <header className="topbar">
+        <div className="wordmark"><span className="project-mark">S</span> Specman</div>
+        <nav className="topbar-nav" aria-label="View">
+          <button className={view === "document" ? "active" : ""} onClick={() => setView("document")} aria-pressed={view === "document"}>Document</button>
+          <button className={view === "report" ? "active" : ""} onClick={() => { setView("report"); void refreshReport(); }} aria-pressed={view === "report"}>Report</button>
+        </nav>
+        <div className="topbar-spacer" />
+        {saveState === "error" ? (
+          <span className="save-state error" role="alert">
+            Not saved yet{saveError ? `: ${saveError}` : ""}
+            <button className="btn-ghost save-retry" onClick={() => void flushSave()}>Retry save</button>
+          </span>
+        ) : (
+          <span className="save-state" role="status">
+            {saveState === "saving" ? "Saving…"
+              : saveState === "saved" && doc ? `Saved · revision ${doc.revision}`
+              : ""}
+          </span>
+        )}
+        <button
+          className="theme-btn"
+          onClick={() => setTheme((t) => (t === "dark" ? "light" : "dark"))}
+          aria-label="Toggle dark mode" title="Toggle dark mode"
+        >
+          {theme === "dark" ? "☀" : "☾"}
+        </button>
+        <button className="btn-primary" onClick={() => void runTests()} disabled={running}>
+          {running ? "Running…" : "Run Tests"}
+        </button>
+      </header>
+
+      <div className="doc-chips" aria-label="Documents">
         {specs.map((s) => (
-          <span key={s.id} style={{ display: "flex", alignItems: "center" }}>
+          <span key={s.id} className={`doc-chip ${doc?.id === s.id ? "active" : ""}`}>
             <button
-              className={`spec-row ${doc?.id === s.id ? "active" : ""}`}
+              className="chip-main"
               onClick={() => { setView("document"); if (s.id !== doc?.id) void loadSpec(s.id); }}
             >
-              <span aria-hidden>📄</span>
-              <span className="spec-title">{s.title}</span>
-              <span className="spec-count">{s.requirements}</span>
+              {s.title}
             </button>
             <button
-              className={`side-delete ${armedDeleteSpec === s.id ? "armed" : ""}`}
+              className={`chip-x ${armedDeleteSpec === s.id ? "armed" : ""}`}
               title="Delete specification"
               aria-label={`Delete ${s.title}`}
               onClick={() => void deleteSpec(s.id)}
             >
-              {armedDeleteSpec === s.id ? "sure?" : "✕"}
+              {armedDeleteSpec === s.id ? "sure?" : "×"}
             </button>
           </span>
         ))}
-        <button className="side-new" onClick={() => void createSpec()}>+ New specification</button>
-
-        <div className="progress-box">
-          <div className="side-label">Verification</div>
-          <div className="progress-track" role="progressbar" aria-valuenow={report?.verificationProgressPercent ?? 0} aria-valuemin={0} aria-valuemax={100}>
-            <div className="progress-fill" style={{ width: `${report?.verificationProgressPercent ?? 0}%` }} />
-          </div>
-          <div className="progress-text">
-            {report ? `${report.passed} of ${report.totalRequirements} requirements passed` : "—"}
-          </div>
-        </div>
-      </aside>
+        <button className="doc-chip doc-chip-new" onClick={() => void createSpec()}>+ New document</button>
+        <span className="muted" style={{ marginLeft: 6 }}>
+          {projectName}{report ? ` · ${report.passed} of ${report.totalRequirements} requirements verified` : ""}
+        </span>
+      </div>
 
       <main className="main">
-        <header className="topbar">
-          <div className="crumbs">{doc ? doc.title : "No specification selected"}</div>
-          {saveState === "error" ? (
-            <span className="save-state error" role="alert">
-              Not saved yet{saveError ? `: ${saveError}` : ""}
-              <button className="btn-ghost save-retry" onClick={() => void flushSave()}>Retry save</button>
-            </span>
-          ) : (
-            <span className="save-state" role="status">
-              {saveState === "saving" ? "Saving…"
-                : saveState === "saved" && doc ? `Saved · revision ${doc.revision}`
-                : ""}
-            </span>
-          )}
-          <div className="segments" role="tablist" aria-label="View">
-            <button className={view === "document" ? "active" : ""} onClick={() => setView("document")} role="tab" aria-selected={view === "document"}>Document</button>
-            <button className={view === "report" ? "active" : ""} onClick={() => { setView("report"); void refreshReport(); }} role="tab" aria-selected={view === "report"}>Report</button>
-          </div>
-          <button className={`btn-ghost ${aiOpen ? "active-toggle" : ""}`} onClick={() => setAiOpen((v) => !v)} aria-pressed={aiOpen}>
-            AI assistant
-          </button>
-          <button className="btn-primary" onClick={() => void runTests()} disabled={running}>
-            {running ? "Running…" : "▶ Run tests"}
-          </button>
-        </header>
 
         {banner && (
           <div className={`banner ${banner.kind}`} role="alert" onClick={() => setBanner(null)} title="Dismiss">
@@ -403,7 +455,19 @@ export function App() {
               <div className="empty-state"><p>Loading report…</p></div>
             )
           ) : doc ? (
-            <Editor doc={doc} report={report} focusReqId={focusReqId} onChange={handleChange} onConfirmManual={handleConfirmManual} />
+            <Editor
+              doc={doc}
+              report={report}
+              focusReqId={focusReqId}
+              focusGroupId={focusGroupId}
+              selectedId={selected?.id ?? null}
+              onSelect={(kind, id) => setSelected({ kind, id })}
+              onApplyCriteria={applyCriteria}
+              onInsertDraft={insertDraft}
+              onApplyRules={applyRules}
+              onChange={handleChange}
+              onConfirmManual={handleConfirmManual}
+            />
           ) : (
             <div className="empty-state">
               <h1>No specifications yet</h1>
@@ -414,14 +478,6 @@ export function App() {
           )}
         </div>
       </main>
-      {aiOpen && doc && (
-        <AiPanel
-          doc={doc}
-          onClose={() => setAiOpen(false)}
-          onApplyCriteria={applyCriteria}
-          onInsertDraft={insertDraft}
-        />
-      )}
     </div>
   );
 }

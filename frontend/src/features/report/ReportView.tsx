@@ -36,7 +36,7 @@ export function ReportView({ report, onOpenRequirement, onRunTests, running }: R
   }
 
   return (
-    <div className="page report">
+    <div className="page-plain report">
       <h1>Verification report</h1>
       <p className="sub">
         Tests are evidence, not guarantees: “Passed” means associated tests passed in the latest run.

@@ -194,6 +194,37 @@ public class AiTests
     }
 
     [Fact]
+    public async Task SuggestProjectRules_ParsesJson()
+    {
+        using var tmp = new TempWorkspace();
+        var (ws, doc) = SeededWorkspace(tmp);
+        var ai = new AiService(ws, new FakeAiProvider
+        {
+            Reply = """{"runtimes":[".NET 10"],"libraries":["EF Core"],"tools":["Docker"],"skills":["dotnet-http"],"notes":"Minimal APIs."}""",
+        });
+        var rules = await ai.SuggestProjectRulesAsync(doc.Id);
+        Assert.Equal(new[] { ".NET 10" }, rules.Runtimes);
+        Assert.Equal(new[] { "dotnet-http" }, rules.Skills);
+        Assert.Equal("Minimal APIs.", rules.Notes);
+    }
+
+    [Fact]
+    public async Task SuggestRequirementsForGroup_ParsesJson()
+    {
+        using var tmp = new TempWorkspace();
+        var (ws, doc) = SeededWorkspace(tmp);
+        var groupId = doc.Nodes[0].Id;
+        var ai = new AiService(ws, new FakeAiProvider
+        {
+            Reply = """{"requirements":[{"title":"Users can log in","description":"Login works.","criteria":["Valid login succeeds"]}]}""",
+        });
+        var drafts = await ai.SuggestRequirementsForGroupAsync(doc.Id, groupId);
+        var draft = Assert.Single(drafts);
+        Assert.Equal("Users can log in", draft.Title);
+        Assert.Single(draft.Criteria);
+    }
+
+    [Fact]
     public async Task SuggestTests_FallsBackToTemplateWithoutProvider()
     {
         using var tmp = new TempWorkspace();

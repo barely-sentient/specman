@@ -74,7 +74,12 @@ public sealed class SystemProcessRunner : IProcessRunner
         {
             var outTask = proc.StandardOutput.ReadToEndAsync(ct);
             var errTask = proc.StandardError.ReadToEndAsync(ct);
-            await proc.WaitForExitAsync(ct);
+            try { await proc.WaitForExitAsync(ct); }
+            catch (OperationCanceledException)
+            {
+                try { proc.Kill(entireProcessTree: true); } catch (Exception) { }
+                throw new AiProviderException($"'{fileName}' timed out.");
+            }
             var stdout = await outTask;
             var stderr = await errTask;
             if (proc.ExitCode != 0)
@@ -403,7 +408,9 @@ public sealed class OpenCodeCliProvider : IAiProvider
         if (!string.IsNullOrWhiteSpace(_model)) { args.Add("--model"); args.Add(_model); }
         args.Add(prompt.ToString().Trim());
 
-        var stdout = await _runner.RunAsync("opencode", args, _workingDirectory, ct);
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeout.CancelAfter(TimeSpan.FromSeconds(120));
+        var stdout = await _runner.RunAsync("opencode", args, _workingDirectory, timeout.Token);
         return ParseTextEvents(stdout);
     }
 

@@ -1,5 +1,5 @@
 import type {
-  AiDraftRequirement, AiStatus, AiTestSuggestion, Report, RunRecord, SpecDocument, SpecSummary,
+  AiDraftRequirement, AiStatus, AiTestSuggestion, ProjectRules, Report, RunRecord, SpecDocument, SpecSummary,
 } from "./types";
 
 interface ProblemDetails {
@@ -40,7 +40,10 @@ export const api = {
   saveSpec: (doc: SpecDocument, clientSeq?: number) =>
     request<SpecDocument>(`/api/v1/specifications/${encodeURIComponent(doc.id)}`, {
       method: "PUT",
-      body: JSON.stringify({ title: doc.title, description: doc.description ?? "", nodes: doc.nodes, clientSeq }),
+      body: JSON.stringify({
+        title: doc.title, description: doc.description ?? "", nodes: doc.nodes, clientSeq,
+        projectRules: doc.projectRules ?? { runtimes: [], libraries: [], tools: [], skills: [], notes: "" },
+      }),
     }),
   deleteSpec: (id: string) =>
     request<void>(`/api/v1/specifications/${encodeURIComponent(id)}`, { method: "DELETE" }),
@@ -69,6 +72,22 @@ export const api = {
     }),
   aiExplainFailures: () =>
     request<{ explanation: string }>("/api/v1/ai/explain-failures", { method: "POST", body: "{}" }),
+  aiSuggestProjectRules: (specId: string) =>
+    request<ProjectRules>("/api/v1/ai/suggest-project-rules", {
+      method: "POST", body: JSON.stringify({ specId }),
+    }),
+  aiSuggestRequirements: (specId: string, groupId: string) =>
+    request<{ requirements: AiDraftRequirement[] }>("/api/v1/ai/suggest-requirements", {
+      method: "POST", body: JSON.stringify({ specId, groupId }),
+    }),
+  aiSuggestGroups: (specId: string, groupId: string) =>
+    request<{ groups: AiDraftRequirement[] }>("/api/v1/ai/suggest-groups", {
+      method: "POST", body: JSON.stringify({ specId, groupId }),
+    }),
+  aiSuggestText: (prompt: string, specId?: string) =>
+    request<{ text: string }>("/api/v1/ai/suggest-text", {
+      method: "POST", body: JSON.stringify({ prompt, specId }),
+    }),
   confirmManual: (specId: string, requirementId: string, confirmed: boolean) =>
     request<SpecDocument>(
       `/api/v1/specifications/${encodeURIComponent(specId)}/requirements/${encodeURIComponent(requirementId)}/manual-confirmation`,

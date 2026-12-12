@@ -14,7 +14,8 @@ public sealed record SaveSpecRequest(
     [property: Required, StringLength(200, MinimumLength = 1)] string Title,
     string? Description,
     List<SpecNode> Nodes,
-    long? ClientSeq = null);
+    long? ClientSeq = null,
+    ProjectRules? ProjectRules = null);
 
 public sealed record RunRequest;
 public sealed record ManualConfirmRequest(bool Confirmed, string? ConfirmedBy);
@@ -25,6 +26,9 @@ public sealed record AiMessageDto(string Role, string Content);
 public sealed record AiSuggestCriteriaRequest(string SpecId, string RequirementId);
 public sealed record AiDraftRequest(string Prompt, string? SpecId);
 public sealed record AiSuggestTestsRequest(string SpecId, string RequirementId);
+public sealed record AiSuggestRulesRequest(string SpecId);
+public sealed record AiSuggestRequirementsRequest(string SpecId, string GroupId);
+public sealed record AiSuggestTextRequest(string Prompt, string? SpecId);
 
 /// <summary>
 /// Thin HTTP layer over Specman.Core services (per Savo dotnet-http: DTOs in/out,
@@ -82,6 +86,7 @@ public static class SpecmanApi
                 Title = req.Title,
                 Description = req.Description ?? "",
                 Revision = existing.Revision,
+                ProjectRules = req.ProjectRules ?? existing.ProjectRules ?? new ProjectRules(),
                 Nodes = req.Nodes ?? new List<SpecNode>(),
             };
             var saved = ws.SaveSpec(doc, req.ClientSeq ?? 0);
@@ -199,6 +204,30 @@ public static class SpecmanApi
             var suggestion = await AiService.Create(ws, http).SuggestTestsAsync(req.SpecId, req.RequirementId, ct);
             return TypedResults.Ok(suggestion);
         }).WithName("AiSuggestTests");
+
+        api.MapPost("/ai/suggest-project-rules", async (AiSuggestRulesRequest req, WorkspaceService ws, HttpClient http, CancellationToken ct) =>
+        {
+            var rules = await AiService.Create(ws, http).SuggestProjectRulesAsync(req.SpecId, ct);
+            return TypedResults.Ok(rules);
+        }).WithName("AiSuggestProjectRules");
+
+        api.MapPost("/ai/suggest-requirements", async (AiSuggestRequirementsRequest req, WorkspaceService ws, HttpClient http, CancellationToken ct) =>
+        {
+            var requirements = await AiService.Create(ws, http).SuggestRequirementsForGroupAsync(req.SpecId, req.GroupId, ct);
+            return TypedResults.Ok(new { requirements });
+        }).WithName("AiSuggestRequirementsForGroup");
+
+        api.MapPost("/ai/suggest-groups", async (AiSuggestRequirementsRequest req, WorkspaceService ws, HttpClient http, CancellationToken ct) =>
+        {
+            var groups = await AiService.Create(ws, http).SuggestGroupsAsync(req.SpecId, req.GroupId, ct);
+            return TypedResults.Ok(new { groups });
+        }).WithName("AiSuggestGroups");
+
+        api.MapPost("/ai/suggest-text", async (AiSuggestTextRequest req, WorkspaceService ws, HttpClient http, CancellationToken ct) =>
+        {
+            var text = await AiService.Create(ws, http).SuggestTextAsync(req.Prompt, req.SpecId, ct);
+            return TypedResults.Ok(new { text });
+        }).WithName("AiSuggestText");
 
         api.MapPost("/ai/explain-failures", async (WorkspaceService ws, HttpClient http, CancellationToken ct) =>
         {

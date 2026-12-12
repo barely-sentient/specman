@@ -113,6 +113,8 @@ public sealed class McpHandler
                 """{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]}"""),
             Tool("create_specification", "Create a new specification.",
                 """{"type":"object","properties":{"title":{"type":"string"},"description":{"type":"string"}},"required":["title"]}"""),
+            Tool("set_project_rules", "Set the top-level project rules for a specification: runtimes, libraries, tools, Savo skills, and notes — the context an AI/human should read first. Arrays replace the current values when provided.",
+                """{"type":"object","properties":{"specId":{"type":"string"},"runtimes":{"type":"array","items":{"type":"string"}},"libraries":{"type":"array","items":{"type":"string"}},"tools":{"type":"array","items":{"type":"string"}},"skills":{"type":"array","items":{"type":"string"}},"notes":{"type":"string"}},"required":["specId"]}"""),
             Tool("add_group", "Add a group (optionally nested under parentGroupId) to a specification.",
                 """{"type":"object","properties":{"specId":{"type":"string"},"title":{"type":"string"},"description":{"type":"string"},"parentGroupId":{"type":"string"}},"required":["specId","title"]}"""),
             Tool("add_requirement", "Add a requirement, optionally with acceptance criteria bullet points, to a group (or top level).",
@@ -194,6 +196,20 @@ public sealed class McpHandler
 
             case "create_specification":
                 return _ws.CreateSpec(Req("title"), Opt("description") ?? "");
+
+            case "set_project_rules":
+            {
+                var spec = Load(Req("specId"));
+                List<string>? ArrOf(string field) => args[field] is JsonArray a
+                    ? a.Select(i => i?.GetValue<string>() ?? "").Where(s => !string.IsNullOrWhiteSpace(s)).Select(s => s.Trim()).ToList()
+                    : null;
+                if (ArrOf("runtimes") is { } rt) spec.ProjectRules.Runtimes = rt;
+                if (ArrOf("libraries") is { } lib) spec.ProjectRules.Libraries = lib;
+                if (ArrOf("tools") is { } tools) spec.ProjectRules.Tools = tools;
+                if (ArrOf("skills") is { } skills) spec.ProjectRules.Skills = skills;
+                if (Opt("notes") is { } notes) spec.ProjectRules.Notes = notes;
+                return _ws.SaveSpec(spec);
+            }
 
             case "add_group":
             {

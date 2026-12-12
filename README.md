@@ -142,7 +142,7 @@ public async Task ValidRegistrationCreatesUser()
 
 ```xml
 <!-- in your test project -->
-<PackageReference Include="Specman.Testing" Version="1.1.0" />
+<PackageReference Include="Specman.Testing" Version="1.2.0" />
 ```
 
 ## Built for coding agents, too
@@ -156,21 +156,20 @@ Specman is fully useful with no LLM in the loop — that's the point. But it's a
 
 Give an agent Specman and it stops guessing what "done" means. It can see the acceptance criteria, see which ones lack evidence, write the tests, run them, and report back: *"USR-001-A and USR-001-B now pass; USR-003 still has no coverage."*
 
-### AI assistant in the editor
+### AI help, inline — at every level
 
-Open **AI assistant** (top bar). The first thing you see is one big button: **Connect OpenCode**. Click it, approve in the browser window that opens (OAuth — credentials stay with OpenCode, Specman never sees them), and come back — the page notices on its own. No API keys to find, copy, or configure. (If `opencode` is installed, Specman even defaults to this provider automatically.) Everything technical — providers, models, endpoints, keys — lives behind a single **Advanced settings** link at the bottom.
+There is no AI panel to learn. Every module, group, and requirement has a small **✦ AI** button; click it and the options appear *right there*, with results underneath ready to pick from:
 
-Once connected, the model works *from your live specification and verification state* — not from a blank chat box:
+![Specman inline AI: checklist items suggested under a requirement, ready to add one by one](docs/images/ai-panel.jpeg)
 
-![Specman AI assistant panel: provider configured via OpenCode CLI, with specification and development help actions](docs/images/ai-panel.jpeg)
+- **Project level** — “Fill this in with AI” on the About card drafts your runtimes, libraries, tools and Savo skills; review, then Use
+- **Module level** — suggest groups inside it, or write its description
+- **Group level** — suggest whole requirements (with checklist items) for the group
+- **Requirement level** — suggest checklist items one by one, or generate the test code ([SpecificationTest]-tagged stubs even with no AI configured)
 
-- **Suggest acceptance criteria** for a requirement — review each bullet, add the good ones in one click (nothing is saved until you approve it)
-- **Draft a requirement** from a plain-language sentence ("users can reset a forgotten password via an emailed link…")
-- **Generate test code** for a requirement's criteria — AI-written when a model is configured, deterministic `[Fact]`/`[SpecificationTest]` stubs otherwise (works with no AI at all)
-- **Explain latest failures** — grounded in the actual failing tests, their requirement IDs, and any blocked projects
-- **Ask about the project** — free-form chat with the spec context attached
+First time only: click any **✦ AI** button — if OpenCode isn't connected yet, a **Connect OpenCode** button appears right there. Click it, approve in the browser window that opens (OAuth; credentials stay with OpenCode, Specman never sees them), come back, done. No API keys to find, copy, or configure. (If `opencode` is installed, it's even the automatic default provider.) Provider choice, models and endpoints live in one small file, `.specman/ai.json`:
 
-Providers (configure in the panel, or in `.specman/ai.json`):
+Providers (set in `.specman/ai.json`, or via `SPECMAN_AI_*` environment variables):
 
 | Provider | What it uses | Key needed |
 |---|---|---|
@@ -255,7 +254,7 @@ specman serve --port 5199 --no-open
 |---|---|
 | `src/Specman.Core` | Specification model, persistence, validation, Roslyn association discovery, `dotnet test` execution + TRX parsing, verification & regression math, reporting, AI providers (Ollama / OpenAI-compatible / OpenCode CLI) + test-stub generation — zero UI/HTTP dependencies |
 | `src/Specman.Testing` | The `[SpecificationTest]` attribute your test projects reference (published as its own NuGet package) |
-| `src/Specman.Cli` | The `specman` tool: CLI + thin ASP.NET Core minimal-API layer (ProblemDetails errors), the AI panel endpoints, and the MCP server (stdio `specman mcp` + `POST /api/v1/mcp`) |
+| `src/Specman.Cli` | The `specman` tool: CLI + thin ASP.NET Core minimal-API layer (ProblemDetails errors), the inline AI endpoints, and the MCP server (stdio `specman mcp` + `POST /api/v1/mcp`) |
 | `frontend` | React + TypeScript editor, strict TS, Sass design tokens — built with **esbuild + esbuild-sass-plugin (deliberately no Vite)** into hashed assets served by the tool |
 | `tests/Specman.Tests` | 48-test suite covering persistence, stable IDs, discovery, verification/regression rules, AI providers, MCP protocol + stdio transport, and real-HTTP integration — all in temp directories, never touching your data |
 

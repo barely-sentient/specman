@@ -169,6 +169,29 @@ public class WorkspaceTests
     }
 
     [Fact]
+    public void ProjectRules_PersistInSpecDocument()
+    {
+        using var tmp = new TempWorkspace();
+        var ws = new WorkspaceService(tmp.Root);
+        ws.Init();
+        var doc = ws.CreateSpec("Rules");
+        doc.ProjectRules = new ProjectRules
+        {
+            Runtimes = new() { ".NET 10", "Node 20" },
+            Libraries = new() { "Entity Framework Core" },
+            Tools = new() { "Docker" },
+            Skills = new() { "dotnet-http" },
+            Notes = "Prefer minimal APIs.",
+        };
+        ws.SaveSpec(doc);
+
+        var reloaded = ws.LoadSpec(doc.Id)!;
+        Assert.Equal(new[] { ".NET 10", "Node 20" }, reloaded.ProjectRules.Runtimes);
+        Assert.Equal(new[] { "dotnet-http" }, reloaded.ProjectRules.Skills);
+        Assert.Equal("Prefer minimal APIs.", reloaded.ProjectRules.Notes);
+    }
+
+    [Fact]
     public void NestedGroups_AreFlattenedForCounts()
     {
         var doc = new SpecDocument

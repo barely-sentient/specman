@@ -177,6 +177,129 @@ public sealed class AiService
         }
     }
 
+    /// <summary>Suggest top-level project rules (runtimes/libraries/tools/skills/notes) for a spec.</summary>
+    public async Task<ProjectRules> SuggestProjectRulesAsync(string specId, CancellationToken ct = default)
+    {
+        var spec = _ws.LoadSpec(specId) ?? throw new SpecNotFoundException(specId);
+        var reqs = SpecTree.Requirements(spec.Nodes).Take(20).Select(r => $"- {r.Id}: {r.Title}").ToList();
+        var prompt =
+            $"Suggest top-level project rules for the specification '{spec.Title}'. " +
+            $"Infer likely runtimes, libraries, and tools from the requirements below; leave lists empty rather than inventing specifics. " +
+            $"Skills may name relevant Savo skills if obvious. Notes: 1-2 sentences of guidance an AI coding agent should know first.\n\n" +
+            $"Requirements:\n{string.Join("\n", reqs)}\n\n" +
+            $"Return ONLY JSON: {{\"runtimes\":[\"...\"],\"libraries\":[\"...\"],\"tools\":[\"...\"],\"skills\":[\"...\"],\"notes\":\"...\"}}";
+        var raw = await ChatRawAsync(prompt, ct);
+        var json = JsonExtraction.ExtractObject(raw);
+        try
+        {
+            using var doc = JsonDocument.Parse(json!);
+            var root = doc.RootElement;
+            static List<string> Arr(JsonElement r, string name) =>
+                r.TryGetProperty(name, out var a) && a.ValueKind == JsonValueKind.Array
+                    ? a.EnumerateArray().Select(e => e.ValueKind == JsonValueKind.String ? e.GetString()!.Trim() : "").Where(s => s.Length > 0).ToList()
+                    : new List<string>();
+            return new ProjectRules
+            {
+                Runtimes = Arr(root, "runtimes"),
+                Libraries = Arr(root, "libraries"),
+                Tools = Arr(root, "tools"),
+                Skills = Arr(root, "skills"),
+                Notes = root.TryGetProperty("notes", out var n) && n.ValueKind == JsonValueKind.String ? n.GetString()! : "",
+            };
+        }
+        catch (Exception)
+        {
+            throw new AiProviderException("AI response was not a JSON project-rules suggestion. Raw response: " + Truncate(raw));
+        }
+    }
+
+    /// <summary>Suggest whole requirements (with criteria) for a group/component.</summary>
+    public async Task<List<DraftRequirement>> SuggestRequirementsForGroupAsync(string specId, string groupId, CancellationToken ct = default)
+    {
+        var spec = _ws.LoadSpec(specId) ?? throw new SpecNotFoundException(specId);
+        var group = SpecTree.AllNodes(spec.Nodes).OfType<GroupNode>()
+            .FirstOrDefault(g => string.Equals(g.Id, groupId, StringComparison.OrdinalIgnoreCase))
+            ?? throw new SpecNotFoundException(groupId);
+        var existing = SpecTree.Requirements(group.Children).Select(r => $"- {r.Id}: {r.Title}").ToList();
+        var prompt =
+            $"Suggest up to 4 new requirements for the component/group '{group.Title}' in specification '{spec.Title}'. " +
+            $"Do not repeat existing requirements. Each requirement needs a short title, a 1-2 sentence description, and 2-4 testable acceptance criteria.\n\n" +
+            $"Existing in this group:\n{(existing.Count > 0 ? string.Join("\n", existing) : "(none yet)")}\n\n" +
+            $"Return ONLY JSON: {{\"requirements\":[{{\"title\":\"...\",\"description\":\"...\",\"criteria\":[\"...\",\"...\"]}}]}}";
+        var raw = await ChatRawAsync(prompt, ct);
+        var json = JsonExtraction.ExtractObject(raw);
+        try
+        {
+            using var doc = JsonDocument.Parse(json!);
+            var result = new List<DraftRequirement>();
+            if (doc.RootElement.TryGetProperty("requirements", out var arr))
+                foreach (var el in arr.EnumerateArray())
+                {
+                    result.Add(new DraftRequirement
+                    {
+                        Title = el.TryGetProperty("title", out var t) && t.ValueKind == JsonValueKind.String ? t.GetString()! : "",
+                        Description = el.TryGetProperty("description", out var d) && d.ValueKind == JsonValueKind.String ? d.GetString()! : "",
+                        Criteria = el.TryGetProperty("criteria", out var c) && c.ValueKind == JsonValueKind.Array
+                            ? c.EnumerateArray().Select(e => e.ValueKind == JsonValueKind.String ? e.GetString()!.Trim() : "").Where(s => s.Length > 0).ToList()
+                            : new List<string>(),
+                    });
+                }
+            return result.Where(r => !string.IsNullOrWhiteSpace(r.Title)).ToList();
+        }
+        catch (Exception)
+        {
+            throw new AiProviderException("AI response was not a JSON requirements list. Raw response: " + Truncate(raw));
+        }
+    }
+
+    /// <summary>Suggest child groups (detail sections) for a module/group.</summary>
+    public async Task<List<DraftRequirement>> SuggestGroupsAsync(string specId, string groupId, CancellationToken ct = default)
+    {
+        var spec = _ws.LoadSpec(specId) ?? throw new SpecNotFoundException(specId);
+        var group = SpecTree.AllNodes(spec.Nodes).OfType<GroupNode>()
+            .FirstOrDefault(g => string.Equals(g.Id, groupId, StringComparison.OrdinalIgnoreCase))
+            ?? throw new SpecNotFoundException(groupId);
+        var existing = group.Children.Select(c => c.Title).Where(t => !string.IsNullOrWhiteSpace(t)).ToList();
+        var prompt =
+            $"Suggest up to 4 child groups (detail sections) inside '{group.Title}' in specification '{spec.Title}'. " +
+            $"Groups organise requirements and hold implementation notes / known issues. Do not repeat existing sections.\n\n" +
+            $"Existing sections:\n{(existing.Count > 0 ? string.Join("\n", existing.Select(t => $"- {t}")) : "(none yet)")}\n\n" +
+            $"Return ONLY JSON: {{\"groups\":[{{\"title\":\"...\",\"description\":\"...\"}}]}}";
+        var raw = await ChatRawAsync(prompt, ct);
+        var json = JsonExtraction.ExtractObject(raw);
+        try
+        {
+            using var doc = JsonDocument.Parse(json!);
+            var result = new List<DraftRequirement>();
+            if (doc.RootElement.TryGetProperty("groups", out var arr))
+                foreach (var el in arr.EnumerateArray())
+                {
+                    result.Add(new DraftRequirement
+                    {
+                        Title = el.TryGetProperty("title", out var t) && t.ValueKind == JsonValueKind.String ? t.GetString()! : "",
+                        Description = el.TryGetProperty("description", out var d) && d.ValueKind == JsonValueKind.String ? d.GetString()! : "",
+                    });
+                }
+            return result.Where(r => !string.IsNullOrWhiteSpace(r.Title)).ToList();
+        }
+        catch (Exception)
+        {
+            throw new AiProviderException("AI response was not a JSON groups list. Raw response: " + Truncate(raw));
+        }
+    }
+
+    /// <summary>Free-form text suggestion (e.g. a module description), grounded in the spec context.</summary>
+    public async Task<string> SuggestTextAsync(string prompt, string? specId = null, CancellationToken ct = default)
+    {
+        var context = "";
+        if (specId is not null && _ws.LoadSpec(specId) is { } spec)
+            context = $"\n\nProject context: '{spec.Title}'. Rules: " +
+                      $"runtimes [{string.Join(", ", spec.ProjectRules.Runtimes)}], libraries [{string.Join(", ", spec.ProjectRules.Libraries)}], " +
+                      $"tools [{string.Join(", ", spec.ProjectRules.Tools)}], skills [{string.Join(", ", spec.ProjectRules.Skills)}]. {spec.ProjectRules.Notes}";
+        var raw = await ChatRawAsync(prompt + context + "\n\nReply with only the requested text, no preamble.", ct);
+        return raw.Trim();
+    }
+
     /// <summary>AI-generated test code when a provider is configured; deterministic template stubs otherwise.</summary>
     public async Task<TestSuggestion> SuggestTestsAsync(string specId, string requirementId, CancellationToken ct = default)
     {

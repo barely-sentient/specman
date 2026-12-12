@@ -30,6 +30,16 @@ export interface RequirementNode {
 
 export type SpecNode = GroupNode | RequirementNode;
 
+export interface ProjectRules {
+  runtimes: string[];
+  libraries: string[];
+  tools: string[];
+  skills: string[];
+  notes: string;
+}
+
+export const EMPTY_RULES: ProjectRules = { runtimes: [], libraries: [], tools: [], skills: [], notes: "" };
+
 export interface SpecDocument {
   schemaVersion: number;
   id: string;
@@ -37,6 +47,7 @@ export interface SpecDocument {
   description?: string;
   revision: number;
   updatedAt?: string;
+  projectRules?: ProjectRules;
   nodes: SpecNode[];
 }
 
