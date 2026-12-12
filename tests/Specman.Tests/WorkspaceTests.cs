@@ -88,7 +88,7 @@ public class WorkspaceTests
     }
 
     [Fact]
-    public void Validation_RejectsDuplicateIdsAndEmptyTitles()
+    public void Validation_RejectsDuplicateIds_ButAllowsDraftEmptyTitles()
     {
         using var tmp = new TempWorkspace();
         var ws = new WorkspaceService(tmp.Root);
@@ -100,10 +100,45 @@ public class WorkspaceTests
         var ex = Assert.Throws<SpecificationValidationException>(() => ws.SaveSpec(doc));
         Assert.Contains(ex.Errors.Values.SelectMany(v => v), m => m.Contains("Duplicate id"));
 
+        // Drafts: empty titles/descriptions at every level must save (autosave while writing).
         var doc2 = ws.LoadSpec(doc.Id)!;
         ((GroupNode)doc2.Nodes[0]).Children.Clear();
-        ((GroupNode)doc2.Nodes[0]).Children.Add(new RequirementNode { Id = "X-002", Title = " " });
-        Assert.Throws<SpecificationValidationException>(() => ws.SaveSpec(doc2));
+        ((GroupNode)doc2.Nodes[0]).Title = "";
+        ((GroupNode)doc2.Nodes[0]).Children.Add(new RequirementNode
+        {
+            Id = "X-002",
+            Title = "",
+            AcceptanceCriteria = new() { new AcceptanceCriterion { Id = "X-002-A", Description = "" } },
+        });
+        var saved = ws.SaveSpec(doc2);
+        Assert.True(saved.Revision >= 2);
+    }
+
+    [Fact]
+    public void DraftNodes_PersistAtEveryLevel()
+    {
+        using var tmp = new TempWorkspace();
+        var ws = new WorkspaceService(tmp.Root);
+        ws.Init();
+        var doc = ws.CreateSpec("Drafts");
+        var outer = (GroupNode)doc.Nodes[0];
+        outer.Title = "";
+        var inner = new GroupNode { Id = "grp-inner", Title = "", Children = new() };
+        inner.Children.Add(new RequirementNode
+        {
+            Id = "D-001",
+            Title = "",
+            AcceptanceCriteria = new() { new AcceptanceCriterion { Id = "D-001-A", Description = "" } },
+        });
+        outer.Children.Add(inner);
+        ws.SaveSpec(doc);
+
+        var reloaded = ws.LoadSpec(doc.Id)!;
+        var req = SpecTree.Requirements(reloaded.Nodes).Single();
+        Assert.Equal("D-001", req.Id);
+        Assert.Equal("", req.Title);
+        Assert.Single(req.AcceptanceCriteria);
+        Assert.Equal(2, SpecTree.CountGroups(reloaded.Nodes));
     }
 
     [Fact]

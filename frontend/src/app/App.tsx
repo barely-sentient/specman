@@ -93,35 +93,76 @@ export function App() {
     return () => { cancelled = true; };
   }, [loadSpec, refreshReport]);
 
-  const saveNow = useCallback(async () => {
+  // Race-proof autosave:
+  // - never overwrite newer local edits with a slower in-flight response,
+  // - re-attempt automatically if edits arrived during a save or a save failed
+  //   only when the user edits again / clicks Retry (no silent retry loop),
+  // - flush via sendBeacon when the tab hides/closes so the last <700ms of work survives.
+  const flushSave = useCallback(async () => {
     const current = docRef.current;
     if (!current || !dirtyRef.current || savingRef.current) return;
     savingRef.current = true;
     setSaveState("saving");
+    let failed = false;
     try {
       const saved = await api.saveSpec(current);
-      docRef.current = saved;
-      dirtyRef.current = false;
-      setDoc(saved);
-      setSaveState("saved");
-      setSaveError(null);
+      if (docRef.current === current) {
+        // No edits arrived during the request: adopt the server's copy (new revision).
+        docRef.current = saved;
+        dirtyRef.current = false;
+        setDoc(saved);
+        setSaveState("saved");
+        setSaveError(null);
+      } else {
+        // User kept typing during the save. Their newer document stays dirty and the
+        // finally-block below re-saves it — never clobber it with this older response.
+        setSaveState("saving");
+      }
       void refreshReport();
       void refreshSpecs();
     } catch (e) {
+      failed = true;
       setSaveState("error");
       setSaveError(e instanceof Error ? e.message : "Save failed.");
-      // Keep dirty so a later edit (or reload) retries; surface the problem inline.
     } finally {
       savingRef.current = false;
-      if (dirtyRef.current) scheduleSave();
+      // Edits arrived during a successful save -> save again right away.
+      // On failure: don't loop; the Retry button (and the next edit) re-attempts.
+      if (dirtyRef.current && !failed) scheduleSave();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [refreshReport, refreshSpecs]);
 
   function scheduleSave() {
     window.clearTimeout(saveTimer.current);
-    saveTimer.current = window.setTimeout(() => void saveNow(), 700);
+    saveTimer.current = window.setTimeout(() => void flushSave(), 700);
   }
+
+  const beaconSave = useCallback(() => {
+    const current = docRef.current;
+    if (!current || !dirtyRef.current || savingRef.current) return;
+    const payload = JSON.stringify({
+      title: current.title,
+      description: current.description ?? "",
+      nodes: current.nodes,
+    });
+    navigator.sendBeacon(
+      `/api/v1/specifications/${encodeURIComponent(current.id)}/save`,
+      new Blob([payload], { type: "application/json" }),
+    );
+    dirtyRef.current = false;
+  }, []);
+
+  useEffect(() => {
+    const onPageHide = () => { window.clearTimeout(saveTimer.current); beaconSave(); };
+    const onVisibility = () => { if (document.visibilityState === "hidden") onPageHide(); };
+    window.addEventListener("pagehide", onPageHide);
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      window.removeEventListener("pagehide", onPageHide);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [beaconSave]);
 
   function handleChange(next: SpecDocument) {
     docRef.current = next;
@@ -180,7 +221,7 @@ export function App() {
       // Flush pending edits first so the run is against the current revision.
       if (dirtyRef.current) {
         window.clearTimeout(saveTimer.current);
-        await saveNow();
+        await flushSave();
       }
       const run = await api.runTests();
       await refreshReport();
@@ -301,12 +342,18 @@ export function App() {
       <main className="main">
         <header className="topbar">
           <div className="crumbs">{doc ? doc.title : "No specification selected"}</div>
-          <span className={`save-state ${saveState === "error" ? "error" : ""}`} role="status">
-            {saveState === "saving" ? "Saving…"
-              : saveState === "error" ? `Save failed: ${saveError ?? ""}`
-              : saveState === "saved" && doc ? `Saved · revision ${doc.revision}`
-              : ""}
-          </span>
+          {saveState === "error" ? (
+            <span className="save-state error" role="alert">
+              Not saved yet{saveError ? `: ${saveError}` : ""}
+              <button className="btn-ghost save-retry" onClick={() => void flushSave()}>Retry save</button>
+            </span>
+          ) : (
+            <span className="save-state" role="status">
+              {saveState === "saving" ? "Saving…"
+                : saveState === "saved" && doc ? `Saved · revision ${doc.revision}`
+                : ""}
+            </span>
+          )}
           <div className="segments" role="tablist" aria-label="View">
             <button className={view === "document" ? "active" : ""} onClick={() => setView("document")} role="tab" aria-selected={view === "document"}>Document</button>
             <button className={view === "report" ? "active" : ""} onClick={() => { setView("report"); void refreshReport(); }} role="tab" aria-selected={view === "report"}>Report</button>

@@ -72,7 +72,7 @@ public static class SpecmanApi
             return TypedResults.Ok(doc);
         }).WithName("GetSpecification");
 
-        api.MapPut("/specifications/{id}", (string id, SaveSpecRequest req, WorkspaceService ws) =>
+        IResult SaveSpecHandler(string id, SaveSpecRequest req, WorkspaceService ws)
         {
             var existing = ws.LoadSpec(id) ?? throw new SpecNotFoundException(id);
             var doc = new SpecDocument
@@ -85,7 +85,12 @@ public static class SpecmanApi
             };
             var saved = ws.SaveSpec(doc);
             return TypedResults.Ok(saved);
-        }).WithName("SaveSpecification");
+        }
+
+        api.MapPut("/specifications/{id}", SaveSpecHandler).WithName("SaveSpecification");
+        // POST alias so the editor can flush pending edits via navigator.sendBeacon on tab close
+        // (beacons can only POST). Same payload, same handler.
+        api.MapPost("/specifications/{id}/save", SaveSpecHandler).WithName("SaveSpecificationBeacon");
 
         api.MapDelete("/specifications/{id}", (string id, WorkspaceService ws) =>
         {

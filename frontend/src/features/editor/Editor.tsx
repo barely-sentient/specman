@@ -127,6 +127,23 @@ export function Editor({ doc, report, focusReqId, onChange, onConfirmManual }: E
     onChange(next);
   }
 
+  /** After adding a node, put the caret straight into its title/text field so typing just works. */
+  function focusSoon(selector: string) {
+    window.setTimeout(() => {
+      const el = document.querySelector<HTMLInputElement>(selector);
+      el?.focus();
+      el?.select();
+    }, 60);
+  }
+
+  function subtreeCounts(group: GroupNode): { reqs: number; crits: number } {
+    let reqs = 0; let crits = 0;
+    for (const n of allNodes([group])) {
+      if (n.type === "requirement") { reqs++; crits += n.acceptanceCriteria.length; }
+    }
+    return { reqs, crits };
+  }
+
   function armDelete(id: string, action: () => void) {
     if (armedDelete === id) { setArmedDelete(null); action(); return; }
     setArmedDelete(id);
@@ -250,7 +267,7 @@ export function Editor({ doc, report, focusReqId, onChange, onConfirmManual }: E
               if (n?.type === "requirement") n.description = v;
             }))}
 
-            <span className="field-label">Acceptance criteria</span>
+            <span className="field-label">Checklist items (acceptance criteria) — what must be true, one bullet at a time</span>
             {req.acceptanceCriteria.map((c) => {
               const target = ver?.targets.find((t) => t.targetId === c.id);
               return (
@@ -290,10 +307,14 @@ export function Editor({ doc, report, focusReqId, onChange, onConfirmManual }: E
               );
             })}
             <div className="add-row">
-              <button className="add-btn" onClick={() => mutate((d) => {
-                const r = findNode(d.nodes, req.id);
-                if (r?.type === "requirement") r.acceptanceCriteria.push({ id: nextCriterionId(r), description: "" });
-              })}>+ Add criterion</button>
+              <button className="add-btn" onClick={() => {
+                const newId = nextCriterionId(req);
+                mutate((d) => {
+                  const r = findNode(d.nodes, req.id);
+                  if (r?.type === "requirement") r.acceptanceCriteria.push({ id: newId, description: "" });
+                });
+                focusSoon(`input[aria-label="Criterion ${CSS.escape(newId)}"]`);
+              }}>+ Add checklist item</button>
             </div>
 
             <span className="field-label">Verification</span>
@@ -390,20 +411,25 @@ export function Editor({ doc, report, focusReqId, onChange, onConfirmManual }: E
   function renderNode(node: SpecNode, depth: number): React.ReactNode {
     if (node.type === "requirement") return renderRequirement(node, depth);
     const group = node as GroupNode;
+    const counts = subtreeCounts(group);
     return (
       <div className="group-block" key={group.id}>
         <div className="group-head">
           <input
+            id={`group-title-${group.id}`}
             className="group-title"
             data-depth={Math.min(depth, 3)}
             value={group.title}
-            placeholder="Group title"
+            placeholder="Name this group — e.g. Registration"
             aria-label="Group title"
             onChange={(e) => mutate((d) => {
               const n = findNode(d.nodes, group.id);
               if (n) n.title = e.target.value;
             })}
           />
+          <span className="group-counts">
+            {counts.reqs} requirement{counts.reqs === 1 ? "" : "s"} · {counts.crits} checklist item{counts.crits === 1 ? "" : "s"}
+          </span>
           <span className="hover-actions">
             <button className="icon-btn" title="Move group up" onClick={() => mutate((d) => { const p = findParentList(d.nodes, group.id); if (p) moveInList(p, group.id, -1); })}>↑</button>
             <button className="icon-btn" title="Move group down" onClick={() => mutate((d) => { const p = findParentList(d.nodes, group.id); if (p) moveInList(p, group.id, 1); })}>↓</button>
@@ -418,6 +444,9 @@ export function Editor({ doc, report, focusReqId, onChange, onConfirmManual }: E
           }))}
         </div>
         <div className="group-children">
+          {group.children.length === 0 && (
+            <p className="empty-hint">Nothing here yet. Add a requirement below — requirements are the things your software must do.</p>
+          )}
           {group.children.map((child) => renderNode(child, depth + 1))}
           <div className="add-row">
             <button className="add-btn" onClick={() => {
@@ -429,11 +458,16 @@ export function Editor({ doc, report, focusReqId, onChange, onConfirmManual }: E
                 });
               });
               setExpanded((prev) => new Set(prev).add(id));
-            }}>+ Requirement</button>
-            <button className="add-btn" onClick={() => mutate((d) => {
-              const g = findNode(d.nodes, group.id);
-              if (g?.type === "group") g.children.push({ type: "group", id: newGroupId(), title: "", description: "", children: [] });
-            })}>+ Subgroup</button>
+              focusSoon(`input[aria-label="Requirement ${CSS.escape(id)} title"]`);
+            }}>+ Add requirement</button>
+            <button className="add-btn" onClick={() => {
+              const id = newGroupId();
+              mutate((d) => {
+                const g = findNode(d.nodes, group.id);
+                if (g?.type === "group") g.children.push({ type: "group", id, title: "", description: "", children: [] });
+              });
+              focusSoon(`#group-title-${CSS.escape(id)}`);
+            }}>+ Add subgroup inside</button>
           </div>
         </div>
       </div>
@@ -452,11 +486,21 @@ export function Editor({ doc, report, focusReqId, onChange, onConfirmManual }: E
       <div className="doc-desc">
         {descriptionEditor(`spec-${doc.id}`, doc.description ?? "", (v) => mutate((d) => { d.description = v; }))}
       </div>
+      <div className="doc-legend" aria-label="How to read this document">
+        <p><b>Group</b> = a section that organises things (like “Registration”). Groups aren’t tested themselves.</p>
+        <p><b>Requirement</b> = something the software must do. It has a permanent ID, like <code>USR-001</code>.</p>
+        <p><b>Checklist item</b> (acceptance criterion) = one provable bullet under a requirement, like <code>USR-001-A</code>. Each one gets its own tests.</p>
+      </div>
       {doc.nodes.map((n) => renderNode(n, 0))}
       <div className="add-row" style={{ marginTop: 22 }}>
-        <button className="add-btn" onClick={() => mutate((d) => {
-          d.nodes.push({ type: "group", id: newGroupId(), title: "", description: "", children: [] });
-        })}>+ Group</button>
+        <button className="add-btn" onClick={() => {
+          const id = newGroupId();
+          mutate((d) => {
+            d.nodes.push({ type: "group", id, title: "", description: "", children: [] });
+          });
+          focusSoon(`#group-title-${CSS.escape(id)}`);
+        }}>+ Add a group (new section)</button>
+        <span className="muted">A specification is made of groups. Groups contain requirements.</span>
       </div>
     </div>
   );

@@ -67,7 +67,9 @@ public static class SpecValidator
         }
 
         if (string.IsNullOrWhiteSpace(doc.Id)) Add("id", "Specification id is required.");
-        if (string.IsNullOrWhiteSpace(doc.Title)) Add("title", "Specification title is required.");
+        // NOTE: empty titles/descriptions are allowed on purpose. Documents are autosaved
+        // continuously while being written, so every level must be saveable as a draft —
+        // a half-typed requirement must never make the whole document unsaveable.
 
         var seen = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         void Register(string id, string path)
@@ -80,7 +82,6 @@ public static class SpecValidator
         {
             var path = $"nodes[{node.Id}]";
             Register(node.Id, path + ".id");
-            if (string.IsNullOrWhiteSpace(node.Title)) Add(path + ".title", "Title is required.");
             if (node is RequirementNode req)
             {
                 if (!string.Equals(req.VerificationMode, "automated", StringComparison.OrdinalIgnoreCase) &&
@@ -89,8 +90,6 @@ public static class SpecValidator
                 foreach (var c in req.AcceptanceCriteria)
                 {
                     Register(c.Id, $"{path}.acceptanceCriteria[{c.Id}].id");
-                    if (string.IsNullOrWhiteSpace(c.Description))
-                        Add($"{path}.acceptanceCriteria[{c.Id}].description", "Criterion description is required.");
                 }
             }
         }

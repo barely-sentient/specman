@@ -79,6 +79,37 @@ public class ApiTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task DraftSpec_WithEmptyTitles_SavesViaPutAndBeaconPost()
+    {
+        var create = await _client.PostAsync("/api/v1/specifications", Json("""{"title":"Draft Spec"}"""));
+        create.EnsureSuccessStatusCode();
+
+        var draftBody = """
+        { "title": "Draft Spec", "description": "", "nodes": [
+          { "type": "group", "id": "g1", "title": "", "children": [
+            { "type": "group", "id": "g2", "title": "", "children": [
+              { "type": "requirement", "id": "D-001", "title": "", "description": "", "verificationMode": "automated",
+                "acceptanceCriteria": [ { "id": "D-001-A", "description": "" } ] }
+            ] }
+          ] }
+        ] }
+        """;
+
+        // PUT (normal autosave): drafts at every level must persist, not 400.
+        var put = await _client.PutAsync("/api/v1/specifications/draft-spec", Json(draftBody));
+        put.EnsureSuccessStatusCode();
+
+        // POST /save alias (sendBeacon on tab close): same payload must save too.
+        var post = await _client.PostAsync("/api/v1/specifications/draft-spec/save", Json(draftBody));
+        post.EnsureSuccessStatusCode();
+
+        var loaded = await _client.GetAsync("/api/v1/specifications/draft-spec");
+        loaded.EnsureSuccessStatusCode();
+        var body = await loaded.Content.ReadAsStringAsync();
+        Assert.Contains("D-001-A", body);
+    }
+
+    [Fact]
     public async Task InvalidSpec_ReturnsProblemDetails400_AndUnknownIs404()
     {
         var create = await _client.PostAsync("/api/v1/specifications", Json("""{"title":"Bad Spec"}"""));
