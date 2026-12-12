@@ -1,0 +1,31 @@
+{
+  "name": "specificationdotnet",
+  "version": "1.0.0",
+  "description": "",
+  "skills": [
+    {
+      "name": "dotnet-http",
+      "source": "github:SavoCLI/dotnet-http",
+      "mode": "git",
+      "branch": "main",
+      "revision": "15ac9983b1b68d774f7188f9f3ce9fa484a2a20b",
+      "previousRevision": null,
+      "pinned": false,
+      "version": "0.2.0",
+      "subPath": null,
+      "installedAt": "2026-12-12T14:59:06.6906622\u002B00:00"
+    },
+    {
+      "name": "ecma-vite-react",
+      "source": "github:SavoCLI/ecma-vite-react",
+      "mode": "git",
+      "branch": "main",
+      "revision": "f01f2affc16892aa84c4074b63d9efcaa481afbe",
+      "previousRevision": null,
+      "pinned": false,
+      "version": "0.2.0",
+      "subPath": null,
+      "installedAt": "2026-12-12T14:59:07.3875646\u002B00:00"
+    }
+  ]
+}

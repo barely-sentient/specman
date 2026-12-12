@@ -1,0 +1,228 @@
+// Design tokens (Savo ecma-vite-react styling guide: one token layer, no raw hex in components)
+$ink: #37352f;
+$ink-soft: #6b6b66;
+$ink-faint: #9b9b94;
+$bg: #ffffff;
+$bg-sidebar: #fbfbfa;
+$bg-hover: #efefed;
+$bg-active: #e9e8e4;
+$line: #e8e7e3;
+$accent: #2f6fed;
+$accent-soft: #e3ecfd;
+$passed: #1f7a4d;
+$passed-bg: #e2f2e9;
+$failed: #b42318;
+$failed-bg: #fdecea;
+$blocked: #9a6700;
+$blocked-bg: #fdf3d7;
+$warn: #7a5b00;
+$warn-bg: #f7ecd2;
+$manual: #6d4fc2;
+$manual-bg: #efeaff;
+$radius: 6px;
+$font: -apple-system, BlinkMacSystemFont, "Segoe UI", "Inter", Roboto, Helvetica, Arial, sans-serif;
+
+* { box-sizing: border-box; }
+html, body, #root { height: 100%; }
+body {
+  margin: 0;
+  font-family: $font;
+  color: $ink;
+  background: $bg;
+  font-size: 15px;
+  line-height: 1.55;
+  -webkit-font-smoothing: antialiased;
+}
+button { font-family: inherit; cursor: pointer; }
+:focus-visible { outline: 2px solid $accent; outline-offset: 1px; border-radius: 3px; }
+
+.layout { display: flex; height: 100vh; overflow: hidden; }
+
+// ---- sidebar ----
+.sidebar {
+  width: 264px; flex: none; background: $bg-sidebar; border-right: 1px solid $line;
+  display: flex; flex-direction: column; padding: 14px 10px; overflow-y: auto;
+}
+.project-name { font-weight: 600; font-size: 14px; padding: 2px 8px 10px; display: flex; align-items: center; gap: 8px; }
+.project-mark { width: 22px; height: 22px; border-radius: 5px; background: $ink; color: #fff; display: grid; place-items: center; font-size: 12px; font-weight: 700; }
+.side-label { font-size: 11px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: $ink-faint; padding: 10px 8px 4px; }
+.spec-row {
+  display: flex; align-items: center; gap: 6px; padding: 5px 8px; border-radius: $radius;
+  cursor: pointer; font-size: 14px; color: $ink; border: none; background: transparent; width: 100%; text-align: left;
+  &:hover { background: $bg-hover; }
+  &.active { background: $bg-active; font-weight: 550; }
+  .spec-title { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .spec-count { font-size: 11px; color: $ink-faint; }
+}
+.side-new {
+  display: flex; align-items: center; gap: 6px; margin-top: 4px; padding: 5px 8px; border-radius: $radius;
+  border: none; background: transparent; color: $ink-soft; font-size: 14px; text-align: left; width: 100%;
+  &:hover { background: $bg-hover; color: $ink; }
+}
+.side-delete { border: none; background: transparent; color: $ink-faint; padding: 2px 4px; border-radius: 4px; font-size: 11px; flex: none; }
+.side-delete.armed { color: $failed; font-weight: 700; }
+.progress-box { margin-top: auto; padding: 10px 8px 2px; border-top: 1px solid $line; }
+.progress-box .side-label { padding: 0 0 6px; }
+.progress-track { height: 6px; border-radius: 3px; background: $bg-active; overflow: hidden; }
+.progress-fill { height: 100%; background: $passed; transition: width .3s ease; }
+.progress-text { font-size: 12px; color: $ink-soft; padding-top: 6px; }
+
+// ---- main column ----
+.main { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+.topbar {
+  height: 48px; flex: none; display: flex; align-items: center; gap: 10px;
+  padding: 0 16px; border-bottom: 1px solid $line; background: $bg;
+}
+.crumbs { font-size: 13px; color: $ink-soft; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.save-state { font-size: 12px; color: $ink-faint; flex: none; }
+.save-state.error { color: $failed; }
+.segments { display: flex; background: $bg-hover; border-radius: 8px; padding: 2px; flex: none; }
+.segments button {
+  border: none; background: transparent; padding: 4px 12px; border-radius: 6px; font-size: 13px; color: $ink-soft;
+  &.active { background: $bg; color: $ink; font-weight: 600; box-shadow: 0 1px 2px rgba(0,0,0,.08); }
+}
+.btn-primary {
+  border: none; background: $ink; color: #fff; padding: 7px 14px; border-radius: $radius; font-size: 13px; font-weight: 600; flex: none;
+  &:hover { background: #23221f; }
+  &:disabled { opacity: .55; cursor: wait; }
+}
+.btn-ghost {
+  border: 1px solid $line; background: $bg; color: $ink; padding: 6px 12px; border-radius: $radius; font-size: 13px;
+  &:hover { background: $bg-hover; }
+}
+.scroll { flex: 1; overflow-y: auto; }
+.page { max-width: 820px; margin: 0 auto; padding: 44px 40px 120px; }
+@media (max-width: 700px) { .page { padding: 28px 18px 90px; } .sidebar { width: 200px; } }
+
+// ---- document editor ----
+.doc-title {
+  width: 100%; border: none; outline: none; font-size: 38px; font-weight: 700; line-height: 1.2;
+  color: $ink; padding: 0; margin: 0 0 8px; background: transparent; font-family: inherit;
+  &::placeholder { color: #d3d2cb; }
+}
+.doc-desc { width: 100%; color: $ink-soft; font-size: 15px; }
+.hover-actions { display: inline-flex; gap: 2px; opacity: 0; transition: opacity .12s; }
+.group-block:hover > .group-head .hover-actions,
+.req-block:hover > .req-head .hover-actions,
+.criterion-row:hover .hover-actions,
+.add-row:hover .hover-actions { opacity: 1; }
+.icon-btn {
+  border: none; background: transparent; color: $ink-faint; padding: 2px 5px; border-radius: 4px; font-size: 12px; line-height: 1.4;
+  &:hover { background: $bg-hover; color: $ink; }
+  &.danger:hover { color: $failed; background: $failed-bg; }
+  &.armed { color: $failed; font-weight: 700; background: $failed-bg; }
+}
+.group-block { margin-top: 30px; }
+.group-head { display: flex; align-items: flex-start; gap: 6px; }
+.group-title {
+  flex: 1; border: none; outline: none; background: transparent; font-family: inherit; color: $ink; padding: 0; min-width: 0;
+  font-weight: 700;
+  &[data-depth="0"] { font-size: 24px; }
+  &[data-depth="1"] { font-size: 20px; }
+  &[data-depth="2"], &[data-depth="3"] { font-size: 17px; }
+  &::placeholder { color: #d3d2cb; font-weight: 400; }
+}
+.group-desc { margin: 4px 0 0 24px; color: $ink-soft; font-size: 14px; }
+.group-children { margin-left: 14px; border-left: 1px solid $line; padding-left: 16px; }
+.req-block { margin-top: 14px; border-radius: $radius; }
+.req-block.highlight { background: #fffdf3; box-shadow: 0 0 0 2px #f0d48a; }
+.req-head { display: flex; align-items: flex-start; gap: 6px; }
+.req-chevron { border: none; background: transparent; color: $ink-faint; padding: 5px 2px 0; font-size: 11px; flex: none; }
+.req-title {
+  flex: 1; border: none; outline: none; background: transparent; font-family: inherit; font-size: 16px; font-weight: 600;
+  color: $ink; padding: 2px 0; min-width: 0;
+  &::placeholder { color: #d3d2cb; font-weight: 400; }
+}
+.req-id { font-family: ui-monospace, "SF Mono", Consolas, monospace; font-size: 12px; color: $ink-faint; padding-top: 5px; flex: none; }
+.req-body { margin: 4px 0 6px 30px; }
+.rich-text { color: $ink-soft; font-size: 14px; }
+.rich-text p { margin: 0; }
+.rich-text code { background: $bg-hover; border-radius: 4px; padding: 1px 5px; font-size: 12.5px; }
+textarea.doc-input {
+  width: 100%; border: 1px solid $line; border-radius: $radius; padding: 8px 10px; font-family: inherit; font-size: 14px;
+  color: $ink; resize: vertical; background: $bg; line-height: 1.5;
+  &:focus { border-color: $accent; outline: none; }
+}
+.format-bar { display: flex; gap: 4px; margin: 6px 0; align-items: center; }
+.format-bar button {
+  border: 1px solid $line; background: $bg; border-radius: 4px; padding: 2px 9px; font-size: 12px; color: $ink-soft;
+  &:hover { background: $bg-hover; color: $ink; }
+}
+.format-bar .hint { font-size: 11px; color: $ink-faint; margin-left: 6px; }
+.edit-link { border: none; background: transparent; color: $ink-faint; font-size: 12px; padding: 0; }
+.edit-link:hover { color: $accent; text-decoration: underline; }
+
+.criterion-row { display: flex; align-items: flex-start; gap: 6px; padding: 3px 0; }
+.criterion-row .dot { margin-top: 9px; }
+.criterion-input {
+  flex: 1; border: none; outline: none; background: transparent; font-family: inherit; font-size: 14px; color: $ink;
+  padding: 2px 0; min-width: 0;
+  &::placeholder { color: #d3d2cb; }
+}
+.criterion-id { font-family: ui-monospace, Consolas, monospace; font-size: 11px; color: $ink-faint; padding-top: 5px; }
+.add-row { display: flex; gap: 4px; margin: 10px 0 0 2px; }
+.add-btn {
+  border: none; background: transparent; color: $ink-faint; font-size: 13px; padding: 3px 8px; border-radius: $radius;
+  &:hover { background: $bg-hover; color: $ink; }
+}
+
+// ---- pills / verification ----
+.pill {
+  display: inline-flex; align-items: center; gap: 5px; font-size: 11px; font-weight: 600; padding: 2px 9px;
+  border-radius: 999px; white-space: nowrap; flex: none;
+  &.passed { background: $passed-bg; color: $passed; }
+  &.failed { background: $failed-bg; color: $failed; }
+  &.blocked { background: $blocked-bg; color: $blocked; }
+  &.notCovered { background: $bg-hover; color: $ink-soft; }
+  &.notRun { background: $bg-hover; color: $ink-soft; }
+  &.manual { background: $manual-bg; color: $manual; }
+}
+.dot { width: 8px; height: 8px; border-radius: 50%; flex: none; display: inline-block;
+  &.passed { background: $passed; } &.failed { background: $failed; } &.blocked { background: $blocked; }
+  &.notCovered, &.notRun { background: #c6c5bd; } &.manual { background: $manual; }
+}
+.verification-box { margin-top: 12px; border: 1px solid $line; border-radius: 8px; padding: 10px 12px; background: $bg-sidebar; }
+.verification-box h4 { margin: 0 0 6px; font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: $ink-faint; }
+.test-row { display: flex; align-items: center; gap: 8px; font-size: 13px; padding: 3px 0; }
+.test-row code { font-size: 12px; }
+.test-row .test-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fail-detail { font-size: 12px; color: $failed; background: $failed-bg; border-radius: $radius; padding: 6px 9px; margin: 4px 0 6px 16px; white-space: pre-wrap; word-break: break-word; }
+.field-label { font-size: 12px; color: $ink-faint; display: block; margin: 10px 0 4px; }
+select.mini {
+  border: 1px solid $line; border-radius: $radius; padding: 4px 8px; font-size: 13px; background: $bg; color: $ink; font-family: inherit;
+}
+
+// ---- report ----
+.report h1 { font-size: 28px; margin: 0 0 4px; }
+.report .sub { color: $ink-soft; font-size: 14px; margin: 0 0 22px; }
+.cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; margin-bottom: 24px; }
+.card { border: 1px solid $line; border-radius: 10px; padding: 14px 16px; background: $bg; }
+.card .num { font-size: 26px; font-weight: 700; line-height: 1.1; }
+.card .lbl { font-size: 12px; color: $ink-soft; margin-top: 2px; }
+.card.big .num { font-size: 32px; }
+.section-title { font-size: 17px; font-weight: 700; margin: 26px 0 10px; }
+.regression-list { border: 1px solid #f3c6c0; background: #fff7f6; border-radius: 10px; padding: 10px 14px; }
+.regression-list .reg-row { display: flex; gap: 8px; align-items: center; padding: 4px 0; font-size: 13px; }
+.req-table-row {
+  display: flex; align-items: center; gap: 10px; padding: 7px 10px; border-radius: $radius; cursor: pointer; font-size: 14px;
+  border: none; background: transparent; width: 100%; text-align: left; color: $ink;
+  &:hover { background: $bg-hover; }
+  .rid { font-family: ui-monospace, Consolas, monospace; font-size: 12px; color: $ink-faint; width: 92px; flex: none; }
+  .rtitle { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .tcount { font-size: 12px; color: $ink-faint; }
+}
+.run-card { border: 1px solid $line; border-radius: 10px; padding: 12px 16px; margin-bottom: 8px; width: 100%; text-align: left; background: $bg; color: $ink; font-family: inherit; }
+.run-card:hover { background: $bg-sidebar; }
+.run-card .run-head { display: flex; gap: 10px; align-items: center; font-size: 14px; }
+.run-card .run-meta { font-size: 12px; color: $ink-soft; margin-top: 3px; }
+.run-detail { border: 1px solid $line; border-radius: 10px; padding: 14px 16px; margin-bottom: 14px; background: $bg-sidebar; }
+.empty-state { text-align: center; padding: 90px 20px; color: $ink-soft; }
+.empty-state h1 { color: $ink; font-size: 30px; margin-bottom: 8px; }
+.banner {
+  margin: 14px 40px 0; padding: 10px 14px; border-radius: 8px; font-size: 13px;
+  &.ok { background: $passed-bg; color: $passed; }
+  &.bad { background: $failed-bg; color: $failed; }
+}
+@media (max-width: 700px) { .banner { margin: 14px 18px 0; } }
+.muted { color: $ink-faint; font-size: 13px; }
+.spin { display: inline-block; }

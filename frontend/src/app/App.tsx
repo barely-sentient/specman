@@ -1,0 +1,270 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import type { Report, SpecDocument, SpecSummary } from "../types";
+import { api } from "../api";
+import { Editor } from "../features/editor/Editor";
+import { ReportView } from "../features/report/ReportView";
+
+type View = "document" | "report";
+type SaveState = "idle" | "saving" | "saved" | "error";
+
+export function App() {
+  const [projectName, setProjectName] = useState("Project");
+  const [specs, setSpecs] = useState<SpecSummary[]>([]);
+  const [doc, setDoc] = useState<SpecDocument | null>(null);
+  const [report, setReport] = useState<Report | null>(null);
+  const [view, setView] = useState<View>("document");
+  const [saveState, setSaveState] = useState<SaveState>("idle");
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const [running, setRunning] = useState(false);
+  const [banner, setBanner] = useState<{ kind: "ok" | "bad"; text: string } | null>(null);
+  const [focusReqId, setFocusReqId] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [armedDeleteSpec, setArmedDeleteSpec] = useState<string | null>(null);
+
+  const docRef = useRef<SpecDocument | null>(null);
+  const saveTimer = useRef<number | undefined>(undefined);
+  const savingRef = useRef(false);
+  const dirtyRef = useRef(false);
+
+  const refreshReport = useCallback(async () => {
+    try { setReport(await api.report()); } catch { /* report is auxiliary */ }
+  }, []);
+
+  const refreshSpecs = useCallback(async () => {
+    try { setSpecs(await api.listSpecs()); } catch { /* ignore */ }
+  }, []);
+
+  const loadSpec = useCallback(async (id: string) => {
+    const loaded = await api.getSpec(id);
+    docRef.current = loaded;
+    dirtyRef.current = false;
+    setDoc(loaded);
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const ws = await api.workspace();
+        if (cancelled) return;
+        setProjectName(ws.name);
+        const list = await api.listSpecs();
+        if (cancelled) return;
+        setSpecs(list);
+        const first = list[0];
+        if (first) await loadSpec(first.id);
+        await refreshReport();
+      } catch (e) {
+        if (!cancelled) setLoadError(e instanceof Error ? e.message : "Could not load workspace.");
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [loadSpec, refreshReport]);
+
+  const saveNow = useCallback(async () => {
+    const current = docRef.current;
+    if (!current || !dirtyRef.current || savingRef.current) return;
+    savingRef.current = true;
+    setSaveState("saving");
+    try {
+      const saved = await api.saveSpec(current);
+      docRef.current = saved;
+      dirtyRef.current = false;
+      setDoc(saved);
+      setSaveState("saved");
+      setSaveError(null);
+      void refreshReport();
+      void refreshSpecs();
+    } catch (e) {
+      setSaveState("error");
+      setSaveError(e instanceof Error ? e.message : "Save failed.");
+      // Keep dirty so a later edit (or reload) retries; surface the problem inline.
+    } finally {
+      savingRef.current = false;
+      if (dirtyRef.current) scheduleSave();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [refreshReport, refreshSpecs]);
+
+  function scheduleSave() {
+    window.clearTimeout(saveTimer.current);
+    saveTimer.current = window.setTimeout(() => void saveNow(), 700);
+  }
+
+  function handleChange(next: SpecDocument) {
+    docRef.current = next;
+    dirtyRef.current = true;
+    setDoc(next);
+    setSaveState("saving");
+    scheduleSave();
+  }
+
+  async function handleConfirmManual(requirementId: string, confirmed: boolean) {
+    if (!doc) return;
+    try {
+      const saved = await api.confirmManual(doc.id, requirementId, confirmed);
+      docRef.current = saved;
+      dirtyRef.current = false;
+      setDoc(saved);
+      setSaveState("saved");
+      await refreshReport();
+    } catch (e) {
+      setBanner({ kind: "bad", text: e instanceof Error ? e.message : "Could not update manual confirmation." });
+    }
+  }
+
+  async function createSpec() {
+    try {
+      const created = await api.createSpec("Untitled specification");
+      await refreshSpecs();
+      setView("document");
+      await loadSpec(created.id);
+    } catch (e) {
+      setBanner({ kind: "bad", text: e instanceof Error ? e.message : "Could not create specification." });
+    }
+  }
+
+  async function deleteSpec(id: string) {
+    if (armedDeleteSpec !== id) {
+      setArmedDeleteSpec(id);
+      setTimeout(() => setArmedDeleteSpec((cur) => (cur === id ? null : cur)), 2600);
+      return;
+    }
+    setArmedDeleteSpec(null);
+    await api.deleteSpec(id);
+    const list = await api.listSpecs();
+    setSpecs(list);
+    if (doc?.id === id) {
+      if (list[0]) await loadSpec(list[0].id);
+      else { setDoc(null); docRef.current = null; }
+    }
+    await refreshReport();
+  }
+
+  async function runTests() {
+    setRunning(true);
+    setBanner(null);
+    try {
+      // Flush pending edits first so the run is against the current revision.
+      if (dirtyRef.current) {
+        window.clearTimeout(saveTimer.current);
+        await saveNow();
+      }
+      const run = await api.runTests();
+      await refreshReport();
+      const regressions = report?.regressions.length ?? 0;
+      const blocked = run.projects.filter((p) => p.status === "blocked").length;
+      if (run.failedCount > 0 || blocked > 0 || run.results.length === 0 || run.outcome === "blocked") {
+        setBanner({
+          kind: "bad",
+          text: `Run finished: ${run.passedCount} passed, ${run.failedCount} failed${blocked ? `, ${blocked} blocked project(s)` : ""}${regressions ? ` — ${regressions} regression(s) detected` : ""}. See the report for details.`,
+        });
+      } else {
+        setBanner({ kind: "ok", text: `Run finished: ${run.passedCount} passed, 0 failed (${run.results.length} tests).` });
+      }
+    } catch (e) {
+      setBanner({ kind: "bad", text: e instanceof Error ? e.message : "Test run failed to start." });
+    } finally {
+      setRunning(false);
+    }
+  }
+
+  function openRequirement(specId: string, requirementId: string) {
+    setView("document");
+    if (doc?.id !== specId) {
+      void loadSpec(specId).then(() => setFocusReqId(requirementId));
+    } else {
+      setFocusReqId(requirementId);
+    }
+  }
+
+  if (loading) return <div className="empty-state"><h1>Specify</h1><p>Loading workspace…</p></div>;
+  if (loadError) return <div className="empty-state"><h1>Could not load workspace</h1><p>{loadError}</p></div>;
+
+  return (
+    <div className="layout">
+      <aside className="sidebar" aria-label="Specifications">
+        <div className="project-name"><span className="project-mark">S</span><span>{projectName}</span></div>
+        <div className="side-label">Specifications</div>
+        {specs.map((s) => (
+          <span key={s.id} style={{ display: "flex", alignItems: "center" }}>
+            <button
+              className={`spec-row ${doc?.id === s.id ? "active" : ""}`}
+              onClick={() => { setView("document"); if (s.id !== doc?.id) void loadSpec(s.id); }}
+            >
+              <span aria-hidden>📄</span>
+              <span className="spec-title">{s.title}</span>
+              <span className="spec-count">{s.requirements}</span>
+            </button>
+            <button
+              className={`side-delete ${armedDeleteSpec === s.id ? "armed" : ""}`}
+              title="Delete specification"
+              aria-label={`Delete ${s.title}`}
+              onClick={() => void deleteSpec(s.id)}
+            >
+              {armedDeleteSpec === s.id ? "sure?" : "✕"}
+            </button>
+          </span>
+        ))}
+        <button className="side-new" onClick={() => void createSpec()}>+ New specification</button>
+
+        <div className="progress-box">
+          <div className="side-label">Verification</div>
+          <div className="progress-track" role="progressbar" aria-valuenow={report?.verificationProgressPercent ?? 0} aria-valuemin={0} aria-valuemax={100}>
+            <div className="progress-fill" style={{ width: `${report?.verificationProgressPercent ?? 0}%` }} />
+          </div>
+          <div className="progress-text">
+            {report ? `${report.passed} of ${report.totalRequirements} requirements passed` : "—"}
+          </div>
+        </div>
+      </aside>
+
+      <main className="main">
+        <header className="topbar">
+          <div className="crumbs">{doc ? doc.title : "No specification selected"}</div>
+          <span className={`save-state ${saveState === "error" ? "error" : ""}`} role="status">
+            {saveState === "saving" ? "Saving…"
+              : saveState === "error" ? `Save failed: ${saveError ?? ""}`
+              : saveState === "saved" && doc ? `Saved · revision ${doc.revision}`
+              : ""}
+          </span>
+          <div className="segments" role="tablist" aria-label="View">
+            <button className={view === "document" ? "active" : ""} onClick={() => setView("document")} role="tab" aria-selected={view === "document"}>Document</button>
+            <button className={view === "report" ? "active" : ""} onClick={() => { setView("report"); void refreshReport(); }} role="tab" aria-selected={view === "report"}>Report</button>
+          </div>
+          <button className="btn-primary" onClick={() => void runTests()} disabled={running}>
+            {running ? "Running…" : "▶ Run tests"}
+          </button>
+        </header>
+
+        {banner && (
+          <div className={`banner ${banner.kind}`} role="alert" onClick={() => setBanner(null)} title="Dismiss">
+            {banner.text}
+          </div>
+        )}
+
+        <div className="scroll">
+          {view === "report" ? (
+            report ? (
+              <ReportView report={report} onOpenRequirement={openRequirement} onRunTests={runTests} running={running} />
+            ) : (
+              <div className="empty-state"><p>Loading report…</p></div>
+            )
+          ) : doc ? (
+            <Editor doc={doc} report={report} focusReqId={focusReqId} onChange={handleChange} onConfirmManual={handleConfirmManual} />
+          ) : (
+            <div className="empty-state">
+              <h1>No specifications yet</h1>
+              <p>Create your first specification to start defining what this software must do.</p>
+              <p><button className="btn-primary" onClick={() => void createSpec()}>+ New specification</button></p>
+              <p className="muted">Tip: add <code>[SpecificationTest(&quot;USR-001-A&quot;)]</code> to your .NET tests, then press “Run tests”.</p>
+            </div>
+          )}
+        </div>
+      </main>
+    </div>
+  );
+}

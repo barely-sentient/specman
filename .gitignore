@@ -1,0 +1,10 @@
+﻿bin/
+obj/
+.idea/
+.vs/
+TestResults/
+frontend/node_modules/
+.savo/
+.specification/
+*.user
+.idea
