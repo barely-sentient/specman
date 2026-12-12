@@ -16,6 +16,10 @@ public sealed class WorkspaceService
     };
 
     private readonly object _lock = new();
+    // Highest client-save sequence applied per spec (guarded by _lock). Browser autosaves
+    // carry a monotonic sequence so a stale in-flight save landing after a newer one
+    // (e.g. beacon-on-close vs a debounced PUT) can never overwrite newer content.
+    private readonly Dictionary<string, long> _clientSeq = new(StringComparer.OrdinalIgnoreCase);
 
     public string RootDir { get; }
     public string SpecificationDir => Path.Combine(RootDir, ".specman");
@@ -130,11 +134,16 @@ public sealed class WorkspaceService
         }
     }
 
-    /// <summary>Validate, snapshot current revision to history, bump revision, persist atomically.</summary>
-    public SpecDocument SaveSpec(SpecDocument doc)
+    /// <summary>Validate, snapshot current revision to history, bump revision, persist atomically.
+    /// If <paramref name="clientSeq"/> is supplied and not newer than the last applied save for
+    /// this spec, the save is ignored (stale) and the current stored document is returned.</summary>
+    public SpecDocument SaveSpec(SpecDocument doc, long clientSeq = 0)
     {
         lock (_lock)
         {
+            if (clientSeq > 0 && _clientSeq.TryGetValue(doc.Id, out var last) && clientSeq <= last)
+                return LoadSpec(doc.Id) ?? doc;
+            if (clientSeq > 0) _clientSeq[doc.Id] = clientSeq;
             SpecValidator.ValidateDocument(doc);
             var path = Path.Combine(SpecsDir, doc.Id + ".json");
             if (File.Exists(path))

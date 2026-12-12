@@ -98,6 +98,14 @@ export function App() {
   // - re-attempt automatically if edits arrived during a save or a save failed
   //   only when the user edits again / clicks Retry (no silent retry loop),
   // - flush via sendBeacon when the tab hides/closes so the last <700ms of work survives.
+  // Monotonic per-save sequence (wall-clock seeded so it survives page reloads);
+  // the server ignores any save that is not newer than the last one it applied.
+  const seqRef = useRef(0);
+  const nextSeq = useCallback(() => {
+    seqRef.current = Math.max(Date.now(), seqRef.current + 1);
+    return seqRef.current;
+  }, []);
+
   const flushSave = useCallback(async () => {
     const current = docRef.current;
     if (!current || !dirtyRef.current || savingRef.current) return;
@@ -105,7 +113,7 @@ export function App() {
     setSaveState("saving");
     let failed = false;
     try {
-      const saved = await api.saveSpec(current);
+      const saved = await api.saveSpec(current, nextSeq());
       if (docRef.current === current) {
         // No edits arrived during the request: adopt the server's copy (new revision).
         docRef.current = saved;
@@ -133,36 +141,51 @@ export function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [refreshReport, refreshSpecs]);
 
+  // Max-wait debounce: schedule once per burst — later keystrokes do NOT postpone it.
+  // (Continuous typing must still trigger saves every ~700ms, not starve forever.)
+  // flushSave reads the latest docRef at fire time, so nothing typed in between is missed.
   function scheduleSave() {
-    window.clearTimeout(saveTimer.current);
-    saveTimer.current = window.setTimeout(() => void flushSave(), 700);
+    if (saveTimer.current) return;
+    saveTimer.current = window.setTimeout(() => {
+      saveTimer.current = undefined;
+      void flushSave();
+    }, 700);
   }
 
   const beaconSave = useCallback(() => {
     const current = docRef.current;
-    if (!current || !dirtyRef.current || savingRef.current) return;
+    if (!current || !dirtyRef.current) return;
     const payload = JSON.stringify({
       title: current.title,
       description: current.description ?? "",
       nodes: current.nodes,
+      clientSeq: nextSeq(),
     });
     navigator.sendBeacon(
       `/api/v1/specifications/${encodeURIComponent(current.id)}/save`,
       new Blob([payload], { type: "application/json" }),
     );
     dirtyRef.current = false;
-  }, []);
+  }, [nextSeq]);
 
   useEffect(() => {
-    const onPageHide = () => { window.clearTimeout(saveTimer.current); beaconSave(); };
+    const onPageHide = () => { window.clearTimeout(saveTimer.current); saveTimer.current = undefined; beaconSave(); };
     const onVisibility = () => { if (document.visibilityState === "hidden") onPageHide(); };
+    const onFocusOut = () => {
+      if (!dirtyRef.current) return;
+      window.clearTimeout(saveTimer.current);
+      saveTimer.current = undefined;
+      void flushSave();
+    };
     window.addEventListener("pagehide", onPageHide);
     document.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener("focusout", onFocusOut);
     return () => {
       window.removeEventListener("pagehide", onPageHide);
       document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("focusout", onFocusOut);
     };
-  }, [beaconSave]);
+  }, [beaconSave, flushSave]);
 
   function handleChange(next: SpecDocument) {
     docRef.current = next;

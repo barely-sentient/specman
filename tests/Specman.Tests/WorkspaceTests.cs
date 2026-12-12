@@ -142,6 +142,33 @@ public class WorkspaceTests
     }
 
     [Fact]
+    public void SaveSpec_StaleClientSequenceIsIgnored()
+    {
+        using var tmp = new TempWorkspace();
+        var ws = new WorkspaceService(tmp.Root);
+        ws.Init();
+        var doc = ws.CreateSpec("Seq");
+
+        var newer = ws.LoadSpec(doc.Id)!;
+        newer.Title = "Newer content";
+        ws.SaveSpec(newer, clientSeq: 200);
+
+        // A slower, older save landing afterwards must not overwrite the newer content.
+        var stale = ws.LoadSpec(doc.Id)!;
+        stale.Title = "Stale content";
+        var result = ws.SaveSpec(stale, clientSeq: 100);
+
+        Assert.Equal("Newer content", result.Title);
+        Assert.Equal("Newer content", ws.LoadSpec(doc.Id)!.Title);
+
+        // A genuinely newer sequence applies.
+        var fresh = ws.LoadSpec(doc.Id)!;
+        fresh.Title = "Freshest content";
+        ws.SaveSpec(fresh, clientSeq: 300);
+        Assert.Equal("Freshest content", ws.LoadSpec(doc.Id)!.Title);
+    }
+
+    [Fact]
     public void NestedGroups_AreFlattenedForCounts()
     {
         var doc = new SpecDocument

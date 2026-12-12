@@ -37,10 +37,10 @@ export const api = {
       body: JSON.stringify({ title, description: "" }),
     }),
   getSpec: (id: string) => request<SpecDocument>(`/api/v1/specifications/${encodeURIComponent(id)}`),
-  saveSpec: (doc: SpecDocument) =>
+  saveSpec: (doc: SpecDocument, clientSeq?: number) =>
     request<SpecDocument>(`/api/v1/specifications/${encodeURIComponent(doc.id)}`, {
       method: "PUT",
-      body: JSON.stringify({ title: doc.title, description: doc.description ?? "", nodes: doc.nodes }),
+      body: JSON.stringify({ title: doc.title, description: doc.description ?? "", nodes: doc.nodes, clientSeq }),
     }),
   deleteSpec: (id: string) =>
     request<void>(`/api/v1/specifications/${encodeURIComponent(id)}`, { method: "DELETE" }),

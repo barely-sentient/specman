@@ -11,7 +11,7 @@ on:
         type: boolean
         default: false
       version:
-        description: "Version to pack (blank = 1.0.0; tags use the tag name without 'v')"
+        description: "Version to pack (blank = 1.1.0; tags use the tag name without 'v')"
         type: string
         default: ""
 
@@ -47,7 +47,7 @@ jobs:
           elif [ -n "${{ inputs.version }}" ]; then
             V="${{ inputs.version }}"
           else
-            V="1.0.0"
+            V="1.1.0"
           fi
           echo "version=$V" >> "$GITHUB_OUTPUT"
           echo "Packing version $V"

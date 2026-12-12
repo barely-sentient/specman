@@ -142,7 +142,7 @@ public async Task ValidRegistrationCreatesUser()
 
 ```xml
 <!-- in your test project -->
-<PackageReference Include="Specman.Testing" Version="1.0.0" />
+<PackageReference Include="Specman.Testing" Version="1.1.0" />
 ```
 
 ## Built for coding agents, too

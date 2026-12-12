@@ -5,7 +5,7 @@
     <Nullable>enable</Nullable>
     <RootNamespace>Specman.Testing</RootNamespace>
     <PackageId>Specman.Testing</PackageId>
-    <Version>1.0.0</Version>
+    <Version>1.1.0</Version>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
     <Description>Associate .NET tests with Specman specification requirements and acceptance criteria via [SpecificationTest].</Description>
   </PropertyGroup>

@@ -13,7 +13,8 @@ public sealed record CreateSpecRequest(
 public sealed record SaveSpecRequest(
     [property: Required, StringLength(200, MinimumLength = 1)] string Title,
     string? Description,
-    List<SpecNode> Nodes);
+    List<SpecNode> Nodes,
+    long? ClientSeq = null);
 
 public sealed record RunRequest;
 public sealed record ManualConfirmRequest(bool Confirmed, string? ConfirmedBy);
@@ -83,7 +84,7 @@ public static class SpecmanApi
                 Revision = existing.Revision,
                 Nodes = req.Nodes ?? new List<SpecNode>(),
             };
-            var saved = ws.SaveSpec(doc);
+            var saved = ws.SaveSpec(doc, req.ClientSeq ?? 0);
             return TypedResults.Ok(saved);
         }
 
