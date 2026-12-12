@@ -48,6 +48,8 @@ export const api = {
   runTests: () => request<RunRecord>("/api/v1/runs", { method: "POST", body: "{}" }),
   getRun: (id: string) => request<RunRecord>(`/api/v1/runs/${encodeURIComponent(id)}`),
   aiStatus: () => request<AiStatus>("/api/v1/ai/status"),
+  opencodeSignin: () =>
+    request<{ launched: boolean; browserOpened: boolean; instructions: string }>("/api/v1/ai/opencode-signin", { method: "POST", body: "{}" }),
   aiModels: () => request<string[]>("/api/v1/ai/models"),
   saveAiConfig: (cfg: { enabled: boolean; provider: string; model?: string | null; baseUrl?: string | null; apiKeyEnv?: string | null }) =>
     request<unknown>("/api/v1/ai/config", { method: "PUT", body: JSON.stringify(cfg) }),

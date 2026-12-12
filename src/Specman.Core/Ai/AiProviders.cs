@@ -84,6 +84,97 @@ public sealed class SystemProcessRunner : IProcessRunner
     }
 }
 
+/// <summary>
+/// One-click OpenCode sign-in: opens a terminal running `opencode`, where the user
+/// signs in with /connect (browser OAuth for OpenCode Go/Zen). Credentials are stored
+/// by OpenCode itself — Specman never sees or handles them. This is the frictionless
+/// alternative to copying API keys into environment variables.
+/// </summary>
+public static class OpenCodeSignIn
+{
+    public const string ConsoleUrl = "https://opencode.ai/console";
+
+    public const string Instructions =
+        "1. Your browser should open OpenCode — sign in and click Allow.\n" +
+        "2. In the terminal window, pick the OpenCode account option if asked (or run /connect there).\n" +
+        "3. Come back here — Specman notices automatically. No keys to copy, ever. " +
+        "Your password and credentials stay with OpenCode; Specman never sees them.\n" +
+        "If nothing opened, run `opencode auth login` yourself and do the same. (Free models work too, no sign-in needed.)";
+
+    /// <summary>Pure launch-plan selection (testable): (fileName, args) per OS. Runs the OAuth login directly.</summary>
+    public static (string FileName, string[] Args) LaunchPlan(string os, IReadOnlyList<string> pathDirs)
+    {
+        switch (os)
+        {
+            case "windows":
+                return ("powershell", new[] { "-NoProfile", "-Command", "opencode auth login -p opencode" });
+            case "macos":
+                return ("osascript", new[]
+                {
+                    "-e", "tell application \"Terminal\" to activate",
+                    "-e", "tell application \"Terminal\" to do script \"opencode auth login -p opencode\"",
+                });
+            default:
+            {
+                foreach (var (bin, args) in new[]
+                {
+                    ("gnome-terminal", new[] { "--", "opencode", "auth", "login", "-p", "opencode" }),
+                    ("konsole", new[] { "-e", "opencode", "auth", "login", "-p", "opencode" }),
+                    ("xterm", new[] { "-e", "opencode", "auth", "login", "-p", "opencode" }),
+                })
+                {
+                    if (pathDirs.Any(d => !string.IsNullOrWhiteSpace(d) && File.Exists(Path.Combine(d.Trim('"'), bin))))
+                        return (bin, args);
+                }
+                return ("xterm", new[] { "-e", "opencode", "auth", "login", "-p", "opencode" });
+            }
+        }
+    }
+
+    /// <summary>Open the OpenCode console in the user's browser (where OAuth approval happens).</summary>
+    public static bool TryOpenBrowser()
+    {
+        try
+        {
+            if (OperatingSystem.IsWindows())
+            {
+                using var proc = Process.Start(new ProcessStartInfo(ConsoleUrl) { UseShellExecute = true });
+                return proc is not null;
+            }
+            var (file, args) = OperatingSystem.IsMacOS() ? ("open", new[] { ConsoleUrl }) : ("xdg-open", new[] { ConsoleUrl });
+            var psi = new ProcessStartInfo(file) { UseShellExecute = false, CreateNoWindow = true };
+            foreach (var a in args) psi.ArgumentList.Add(a);
+            using var p = Process.Start(psi);
+            return p is not null;
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+    }
+
+    public static (bool Launched, bool BrowserOpened, string Instructions) TryLaunch()
+    {
+        if (string.Equals(Environment.GetEnvironmentVariable("SPECMAN_AI_DISABLE_EXTERNAL_LAUNCH"), "1", StringComparison.Ordinal))
+            return (false, false, Instructions);
+
+        var os = OperatingSystem.IsWindows() ? "windows" : OperatingSystem.IsMacOS() ? "macos" : "linux";
+        var dirs = (Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator);
+        var (file, args) = LaunchPlan(os, dirs);
+        var launched = false;
+        try
+        {
+            var psi = new ProcessStartInfo(file) { UseShellExecute = true, CreateNoWindow = false };
+            foreach (var a in args) psi.ArgumentList.Add(a);
+            using var proc = Process.Start(psi);
+            launched = proc is not null;
+        }
+        catch (Exception) { }
+        var browserOpened = TryOpenBrowser();
+        return (launched, browserOpened, Instructions);
+    }
+}
+
 /// <summary>Factory turning an <see cref="AiConfig"/> into a concrete provider.</summary>
 public static class AiProviderFactory
 {

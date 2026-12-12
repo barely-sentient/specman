@@ -146,7 +146,9 @@ Give an agent Specman and it stops guessing what "done" means. It can see the ac
 
 ### AI assistant in the editor
 
-Open **AI assistant** (top bar) and the model works *from your live specification and verification state* — not from a blank chat box:
+Open **AI assistant** (top bar). The first thing you see is one big button: **Connect OpenCode**. Click it, approve in the browser window that opens (OAuth — credentials stay with OpenCode, Specman never sees them), and come back — the page notices on its own. No API keys to find, copy, or configure. (If `opencode` is installed, Specman even defaults to this provider automatically.) Everything technical — providers, models, endpoints, keys — lives behind a single **Advanced settings** link at the bottom.
+
+Once connected, the model works *from your live specification and verification state* — not from a blank chat box:
 
 ![Specman AI assistant panel: provider configured via OpenCode CLI, with specification and development help actions](docs/images/ai-panel.jpeg)
 

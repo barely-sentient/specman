@@ -108,8 +108,30 @@ public class ApiTests : IAsyncLifetime
         var res = await _client.GetAsync("/api/v1/ai/status");
         res.EnsureSuccessStatusCode();
         using var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync());
-        Assert.Equal("ollama", doc.RootElement.GetProperty("provider").GetString());
+        // Default provider: opencode-cli when `opencode` is on PATH, else ollama.
+        Assert.Contains(doc.RootElement.GetProperty("provider").GetString(),
+            new[] { "ollama", "opencode-cli" });
         Assert.True(doc.RootElement.TryGetProperty("guidance", out _));
+    }
+
+    [Fact]
+    public async Task OpenCodeSignIn_ReturnsInstructionsWithoutLaunching_WhenDisabled()
+    {
+        var previous = Environment.GetEnvironmentVariable("SPECMAN_AI_DISABLE_EXTERNAL_LAUNCH");
+        Environment.SetEnvironmentVariable("SPECMAN_AI_DISABLE_EXTERNAL_LAUNCH", "1");
+        try
+        {
+            var res = await _client.PostAsync("/api/v1/ai/opencode-signin", Json("{}"));
+            res.EnsureSuccessStatusCode();
+            using var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync());
+            Assert.False(doc.RootElement.GetProperty("launched").GetBoolean());
+            Assert.False(doc.RootElement.GetProperty("browserOpened").GetBoolean());
+            Assert.Contains("/connect", doc.RootElement.GetProperty("instructions").GetString());
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("SPECMAN_AI_DISABLE_EXTERNAL_LAUNCH", previous);
+        }
     }
 
     [Fact]

@@ -9,8 +9,9 @@ namespace Specman.Core.Ai;
 public sealed class AiConfig
 {
     public bool Enabled { get; set; } = true;
-    /// <summary>ollama | opencode-go | opencode-zen | openai | openai-compatible | opencode-cli</summary>
-    public string Provider { get; set; } = "ollama";
+    /// <summary>ollama | opencode-go | opencode-zen | openai | openai-compatible | opencode-cli.
+    /// Defaults to opencode-cli when `opencode` is on PATH (zero-config sign-in), else ollama.</summary>
+    public string Provider { get; set; } = AiProviderFactory.IsOnPath("opencode") ? "opencode-cli" : "ollama";
     public string? Model { get; set; }
     public string? BaseUrl { get; set; }
     public string? ApiKeyEnv { get; set; }
@@ -117,7 +118,7 @@ public static class AiPresets
             ["opencode-cli"] = new()
             {
                 Name = "opencode-cli", BaseUrl = null,
-                Guidance = "Install OpenCode (https://opencode.ai), sign in (`opencode` → /connect, e.g. with an OpenCode Go subscription), and ensure `opencode` is on PATH. Specman runs `opencode run` headlessly — no key needed here.",
+                Guidance = "OpenCode CLI needs no API key: use the Sign in button (opens `opencode`, then /connect for browser OAuth) — credentials stay in OpenCode. Just make sure `opencode` is on PATH; free models work without signing in.",
             },
         };
 

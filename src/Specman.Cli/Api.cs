@@ -148,6 +148,12 @@ public static class SpecmanApi
             TypedResults.Ok(await AiService.Create(ws, http).ListModelsAsync(ct)))
             .WithName("AiModels");
 
+        api.MapPost("/ai/opencode-signin", () =>
+        {
+            var (launched, browserOpened, instructions) = OpenCodeSignIn.TryLaunch();
+            return TypedResults.Ok(new { launched, browserOpened, instructions });
+        }).WithName("AiOpenCodeSignIn");
+
         api.MapPut("/ai/config", (AiConfigRequest req, WorkspaceService ws) =>
         {
             var config = new AiConfig

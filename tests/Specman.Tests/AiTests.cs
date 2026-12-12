@@ -210,7 +210,7 @@ public class AiTests
     {
         using var tmp = new TempWorkspace();
         var (ws, doc) = SeededWorkspace(tmp);
-        var ai = new AiService(ws, provider: null);
+        var ai = new AiService(ws, provider: null, new AiConfig { Provider = "ollama" });
         var ex = await Assert.ThrowsAsync<AiNotConfiguredException>(
             () => ai.SuggestCriteriaAsync(doc.Id, "USR-001"));
         Assert.Contains("ollama", ex.Message, StringComparison.OrdinalIgnoreCase);
@@ -291,6 +291,30 @@ public class AiTests
         var (file, prefix) = SystemProcessRunner.Resolve("opencode", new[] { tmp.Root }, isWindows: true);
         Assert.EndsWith("opencode.exe", file);
         Assert.Empty(prefix);
+    }
+
+    [Fact]
+    public void SignInLaunchPlan_PerOs()
+    {
+        var win = OpenCodeSignIn.LaunchPlan("windows", Array.Empty<string>());
+        Assert.Equal("powershell", win.FileName);
+        Assert.Contains(win.Args, a => a.Contains("opencode auth login"));
+
+        var mac = OpenCodeSignIn.LaunchPlan("macos", Array.Empty<string>());
+        Assert.Equal("osascript", mac.FileName);
+
+        using var tmp = new TempWorkspace();
+        File.WriteAllText(Path.Combine(tmp.Root, "konsole"), "");
+        var linux = OpenCodeSignIn.LaunchPlan("linux", new[] { tmp.Root });
+        Assert.Equal("konsole", linux.FileName);
+    }
+
+    [Fact]
+    public void ConfigDefault_ProviderIsOllamaOrOpenCodeCli()
+    {
+        using var tmp = new TempWorkspace();
+        var config = AiConfig.Load(tmp.Root);
+        Assert.Contains(config.Provider, new[] { "ollama", "opencode-cli" });
     }
 
     [Fact]
