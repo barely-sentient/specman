@@ -3,6 +3,64 @@ import type { AiDraftRequirement, ProjectRules, Report, SpecDocument, SpecSummar
 import { api } from "../api";
 import { Editor } from "../features/editor/Editor";
 import { ReportView } from "../features/report/ReportView";
+import { KICKOFF_PROMPT, OPENCODE_MCP_SNIPPET } from "../agentPrompt";
+
+/** Simple model picker: text input with a dropdown list anchored directly beneath it. */
+function ModelPicker({ value, models, onChange }: {
+  value: string;
+  models: string[];
+  onChange: (v: string) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  // Match loosely: ignore opencode/ and opencode-go/ prefixes on either side,
+  // since the CLI form ("opencode/muse-ember-1.1-free") differs from bare API ids.
+  const norm = (s: string) => s.trim().toLowerCase().replace(/^opencode(-go)?\//, "");
+  const query = norm(value);
+  const filtered = query
+    ? models.filter((m) => norm(m).includes(query) || m.toLowerCase().includes(query))
+    : models;
+  return (
+    <div className="ai-combo">
+      <input
+        className="ai-input"
+        value={value}
+        placeholder="Model — e.g. muse-ember-1.1-free, kimi-k3, llama3.1"
+        aria-label="AI model"
+        autoComplete="off"
+        onChange={(e) => { onChange(e.target.value); setOpen(true); }}
+        onFocus={() => setOpen(true)}
+        onBlur={() => setOpen(false)}
+      />
+      <span className="ai-combo-caret" aria-hidden>▾</span>
+      {open && filtered.length > 0 && (
+        <ul className="ai-combo-list" role="listbox">
+          {filtered.map((m) => (
+            <li key={m}>
+              <button
+                type="button"
+                role="option"
+                aria-selected={m === value}
+                className="ai-combo-item"
+                onMouseDown={(e) => { e.preventDefault(); onChange(m); setOpen(false); }}
+              >
+                {m}
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
+const AI_PROVIDERS = [
+  { value: "opencode-cli", label: "OpenCode CLI — sign in once, no API key" },
+  { value: "opencode-go", label: "OpenCode Go (API key)" },
+  { value: "opencode-zen", label: "OpenCode Zen (API key)" },
+  { value: "ollama", label: "Ollama (on my computer)" },
+  { value: "openai", label: "OpenAI (API key)" },
+  { value: "openai-compatible", label: "Other AI service (custom address)" },
+];
 
 function nextRequirementId(doc: SpecDocument): string {
   const words = doc.id.split("-").filter(Boolean);
@@ -50,6 +108,31 @@ export function App() {
   const [armedDeleteSpec, setArmedDeleteSpec] = useState<string | null>(null);
   const [focusGroupId, setFocusGroupId] = useState<string | null>(null);
   const [selected, setSelected] = useState<{ kind: "group" | "requirement"; id: string } | null>(null);
+  const [showAiSettings, setShowAiSettings] = useState(false);
+  const [aiProvider, setAiProvider] = useState("opencode-cli");
+  const [aiModel, setAiModel] = useState("");
+  const [aiBaseUrl, setAiBaseUrl] = useState("");
+  const [aiApiKey, setAiApiKey] = useState("");
+  const [aiModels, setAiModels] = useState<string[]>([]);
+  const [aiMsg, setAiMsg] = useState<string | null>(null);
+  const [aiBusy, setAiBusy] = useState(false);
+  const [startIdea, setStartIdea] = useState("");
+  const [showAgentPrompt, setShowAgentPrompt] = useState(false);
+  const [promptCopied, setPromptCopied] = useState(false);
+
+  useEffect(() => {
+    if (!showAgentPrompt) return;
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") setShowAgentPrompt(false); };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [showAgentPrompt]);
+
+  function copyPrompt() {
+    void navigator.clipboard?.writeText(KICKOFF_PROMPT).then(() => {
+      setPromptCopied(true);
+      window.setTimeout(() => setPromptCopied(false), 1800);
+    }).catch(() => { /* clipboard unavailable — user can select the text manually */ });
+  }
   const [theme, setTheme] = useState<string>(() => {
     try {
       return localStorage.getItem("specman-theme")
@@ -218,6 +301,68 @@ export function App() {
       await refreshReport();
     } catch (e) {
       setBanner({ kind: "bad", text: e instanceof Error ? e.message : "Could not update manual confirmation." });
+    }
+  }
+
+  async function loadAiSettings() {
+    try {
+      const s = await api.aiStatus();
+      setAiProvider(s.provider);
+      setAiModel(s.model ?? "");
+      setAiBaseUrl(s.baseUrl ?? "");
+      setAiModels(s.models);
+      setAiMsg(s.message);
+    } catch (e) {
+      setAiMsg(e instanceof Error ? e.message : "Could not load AI settings.");
+    }
+  }
+
+  async function saveAiSettings() {
+    setAiBusy(true);
+    setAiMsg(null);
+    try {
+      await api.saveAiConfig({
+        enabled: true,
+        provider: aiProvider,
+        model: aiModel.trim() || null,
+        baseUrl: aiBaseUrl.trim() || null,
+        apiKeyEnv: null,
+        apiKey: aiApiKey.trim() || null,
+      });
+      setAiApiKey("");
+      const s = await api.aiStatus();
+      setAiModels(s.models);
+      setAiMsg(s.reachable
+        ? `Connected ✓ — ${s.provider} can see ${s.models.length} model(s)${s.model ? `, using ${s.model}` : ""}.`
+        : s.message);
+    } catch (e) {
+      setAiMsg(e instanceof Error ? e.message : "Could not save AI settings.");
+    } finally {
+      setAiBusy(false);
+    }
+  }
+
+  async function startWithAi() {
+    const idea = startIdea.trim();
+    if (!idea) return;
+    setBanner(null);
+    try {
+      const created = await api.createSpec(idea.slice(0, 60));
+      await refreshSpecs();
+      await loadSpec(created.id);
+      setView("document");
+      // Best-effort AI setup: fill project info + draft the first requirement for review.
+      try {
+        const rules = await api.aiSuggestProjectRules(created.id);
+        applyRules(rules);
+      } catch { /* user can fill project info by hand */ }
+      try {
+        const draft = await api.aiDraftRequirement(idea, created.id);
+        if (draft.title) insertDraft(draft);
+      } catch { /* user can write the first requirement by hand */ }
+      setStartIdea("");
+    } catch (e) {
+      setBanner({ kind: "bad", text: e instanceof Error ? e.message : "Could not start your specification." });
     }
   }
 
@@ -409,10 +554,69 @@ export function App() {
         >
           {theme === "dark" ? "☀" : "☾"}
         </button>
+        <button
+          className={`btn-ghost ${showAiSettings ? "active-toggle" : ""}`}
+          onClick={() => { setShowAiSettings((v) => !v); if (!showAiSettings) void loadAiSettings(); }}
+          aria-expanded={showAiSettings}
+        >
+          AI settings
+        </button>
+        <button className="btn-ghost" onClick={() => setShowAgentPrompt(true)}>
+          Agent prompt
+        </button>
         <button className="btn-primary" onClick={() => void runTests()} disabled={running}>
           {running ? "Running…" : "Run Tests"}
         </button>
       </header>
+
+      {showAiSettings && (
+        <section className="ai-settings-strip" aria-label="AI settings">
+          <div className="ai-settings-grid">
+            <div className="rules-field">
+              <label htmlFor="ai-provider-select">AI service</label>
+              <select id="ai-provider-select" className="mini ai-full" value={aiProvider}
+                onChange={(e) => setAiProvider(e.target.value)}>
+                {AI_PROVIDERS.map((p) => <option key={p.value} value={p.value}>{p.label}</option>)}
+              </select>
+            </div>
+            <div className="rules-field">
+              <label>Model</label>
+              <ModelPicker value={aiModel} models={aiModels} onChange={setAiModel} />
+              <span className="muted">
+                {aiProvider === "opencode-go"
+                  ? "Go catalogue only (e.g. kimi-k3). Free models like muse-ember-1.1-free belong to Zen/CLI — Specman retries those via Zen automatically."
+                  : aiProvider === "opencode-zen"
+                    ? "Zen includes free models (e.g. muse-ember-1.1-free) and paid ones."
+                    : aiProvider === "opencode-cli"
+                      ? "Leave blank to auto-pick a free model, or type provider/model e.g. opencode-go/kimi-k3."
+                      : "Type the exact model id from your provider."}
+                {aiModels.length === 0 && " No models loaded yet — click Save & test to fetch this provider's model list, or type the exact id."}
+              </span>
+            </div>
+            {(aiProvider === "ollama" || aiProvider === "openai-compatible") && (
+              <div className="rules-field">
+                <label>Address</label>
+                <input className="ai-input" value={aiBaseUrl} placeholder="http://localhost:11434"
+                  aria-label="AI base URL" onChange={(e) => setAiBaseUrl(e.target.value)} />
+              </div>
+            )}
+            {aiProvider !== "opencode-cli" && aiProvider !== "ollama" && (
+              <div className="rules-field">
+                <label>API key <span className="hint">(optional — saved on this computer only)</span></label>
+                <input className="ai-input" type="password" value={aiApiKey} placeholder="Paste key, or leave blank to use env var"
+                  aria-label="API key" autoComplete="off" onChange={(e) => setAiApiKey(e.target.value)} />
+              </div>
+            )}
+          </div>
+          <div className="ai-settings-actions">
+            <button className="btn-primary" onClick={() => void saveAiSettings()} disabled={aiBusy}>
+              {aiBusy ? "Checking…" : "Save & test"}
+            </button>
+            <button className="btn-ghost" onClick={() => setShowAiSettings(false)}>Close</button>
+            {aiMsg && <span className="muted" role="status">{aiMsg}</span>}
+          </div>
+        </section>
+      )}
 
       <div className="doc-chips" aria-label="Documents">
         {specs.map((s) => (
@@ -470,14 +674,58 @@ export function App() {
             />
           ) : (
             <div className="empty-state">
-              <h1>No specifications yet</h1>
-              <p>Create your first specification to start defining what this software must do.</p>
-              <p><button className="btn-primary" onClick={() => void createSpec()}>+ New specification</button></p>
-              <p className="muted">Tip: add <code>[SpecificationTest(&quot;USR-001-A&quot;)]</code> to your .NET tests, then press “Run tests”.</p>
+              <h1>What are you building?</h1>
+              <p>Describe it in plain words. Specman will start your specification — and if AI is connected, it fills in the project info and drafts your first requirement for you to review.</p>
+              <div className="start-form">
+                <input
+                  className="add-input"
+                  value={startIdea}
+                  placeholder="e.g. A programming language with a tokeniser, parser and interpreter"
+                  aria-label="What are you building?"
+                  onChange={(e) => setStartIdea(e.target.value)}
+                  onKeyDown={(e) => { if (e.key === "Enter") void startWithAi(); }}
+                />
+                <button className="btn-primary" disabled={!startIdea.trim()} onClick={() => void startWithAi()}>
+                  Start my specification
+                </button>
+              </div>
+              <p><button className="btn-text" onClick={() => void createSpec()}>or start with a blank specification</button></p>
             </div>
           )}
         </div>
       </main>
+
+      {showAgentPrompt && (
+        <div className="modal-backdrop" onClick={() => setShowAgentPrompt(false)}>
+          <div
+            className="modal-card"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Agent kickoff prompt"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="modal-head">
+              <h2>Use Specman with your AI harness</h2>
+              <button className="icon-btn" onClick={() => setShowAgentPrompt(false)} aria-label="Close">✕</button>
+            </div>
+            <p className="muted">
+              One-time wiring — tell your harness where to find Specman (OpenCode shown; any MCP client works the same way):
+            </p>
+            <pre className="ai-code modal-code">{OPENCODE_MCP_SNIPPET}</pre>
+            <p className="muted" style={{ marginTop: 12 }}>
+              Then paste this into OpenCode / Claude Code / Codex and replace the goal:
+            </p>
+            <pre className="ai-code modal-code modal-prompt">{KICKOFF_PROMPT}</pre>
+            <div className="ai-actions" style={{ marginTop: 14 }}>
+              <button className="btn-primary" onClick={copyPrompt}>
+                {promptCopied ? "Copied ✓" : "Copy prompt"}
+              </button>
+              <button className="btn-ghost" onClick={() => setShowAgentPrompt(false)}>Close</button>
+              <span className="muted">Esc or click outside to close. Canonical copy: `savo read specman workflow/paste-prompt.md`</span>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

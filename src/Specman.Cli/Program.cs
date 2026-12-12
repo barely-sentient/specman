@@ -76,6 +76,155 @@ public sealed class Program
                     }
                     return run.FailedCount > 0 || run.Results.Count == 0 || run.Projects.Any(p => p.Status == "blocked") ? 1 : 0;
                 }
+                case "next":
+                {
+                    var ws = WorkspaceService.DiscoverOrInit(root, out _);
+                    var result = NextTaskService.Compute(ws);
+                    if (json)
+                    {
+                        Console.WriteLine(JsonSerializer.Serialize(result, WorkspaceService.Options));
+                        return 0;
+                    }
+                    if (result.Options.Count == 0)
+                    {
+                        Console.WriteLine("All requirements verified ✓ — nothing is next. Keep it that way: after any change, run `specman run`.");
+                        return 0;
+                    }
+                    var shown = result.Options.Take(7).ToList();
+                    Console.WriteLine("What should we tackle first?\n");
+                    for (var i = 0; i < shown.Count; i++)
+                    {
+                        var o = shown[i];
+                        Console.WriteLine($"  {i + 1}. [{o.Action}] {o.TargetId ?? o.SpecId} — {o.Title}");
+                        Console.WriteLine($"     {o.Reason}");
+                    }
+                    var picked = shown[0];
+                    if (!Console.IsInputRedirected)
+                    {
+                        Console.Write("\nPick a number (Enter = 1, recommended): ");
+                        var line = Console.ReadLine()?.Trim();
+                        if (!string.IsNullOrEmpty(line) && int.TryParse(line, out var n) && n >= 1 && n <= shown.Count)
+                            picked = shown[n - 1];
+                    }
+                    Console.WriteLine($"\nNext: [{picked.Action}] {picked.TargetId ?? picked.SpecId} — {picked.Title}");
+                    Console.WriteLine(picked.Reason);
+                    Console.WriteLine(picked.Action switch
+                    {
+                        "fix-failing" => "Then: specman run  ·  gate: specman verify " + picked.TargetId,
+                        "add-tests" => "Tag tests with [SpecificationTest(\"<criterion-id>\")], then gate: specman verify " + picked.TargetId,
+                        "run-tests" => "Run: specman run  ·  gate: specman verify " + picked.TargetId,
+                        "unblock" => "Fix the build/harness first, then: specman run",
+                        "human-check" => "Ask the user to check it in the editor (Details → “I checked this”).",
+                        "fill-project-rules" => "Open the editor (specman) → Fill this in with AI, or: specman amend (set_project_rules)",
+                        "sculpt-specification" => "Open the editor (specman) → Describe your project → Sculpt, or add modules by hand.",
+                        _ => "",
+                    });
+                    return 0;
+                }
+                case "verify":
+                {
+                    var target = args.Where(a => !a.StartsWith('-')).Skip(1).FirstOrDefault();
+                    if (string.IsNullOrWhiteSpace(target))
+                    {
+                        Console.Error.WriteLine("Usage: specman verify <requirement-or-criterion-id> [--no-run] [--json]");
+                        return 1;
+                    }
+                    var ws = WorkspaceService.DiscoverOrInit(root, out _);
+                    var result = await VerifyService.VerifyAsync(ws, target, runTests: !Has(args, "--no-run"));
+                    if (json)
+                    {
+                        Console.WriteLine(JsonSerializer.Serialize(result, WorkspaceService.Options));
+                    }
+                    else
+                    {
+                        Console.WriteLine($"{target}: {result.State} — {(result.Passed ? "VERIFIED ✓" : "not verified yet")}");
+                        if (result.RunId is not null) Console.WriteLine($"Run {result.RunId[..8]} · regressions: {result.Regressions.Count}");
+                        foreach (var r in result.Regressions)
+                            Console.WriteLine($"  REGRESSION {r.TargetId}: passed -> failed");
+                    }
+                    return result.Passed ? 0 : 1;
+                }
+                case "amend":
+                {
+                    var ws = WorkspaceService.DiscoverOrInit(root, out _);
+                    var input = Console.In.ReadToEnd();
+                    if (string.IsNullOrWhiteSpace(input))
+                    {
+                        Console.Error.WriteLine("specman amend: pipe a JSON array of operations on stdin, e.g. [{\"op\":\"add_criteria\",\"specId\":\"my-spec\",\"requirementId\":\"USR-001\",\"descriptions\":[\"…\"]}]");
+                        return 1;
+                    }
+                    var applied = new List<object>();
+                    string? S(JsonElement el, string prop) => el.TryGetProperty(prop, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
+                    List<string>? Arr(JsonElement el, string prop) => el.TryGetProperty(prop, out var v) && v.ValueKind == JsonValueKind.Array
+                        ? v.EnumerateArray().Select(i => i.ValueKind == JsonValueKind.String ? i.GetString()! : "").Where(s => !string.IsNullOrWhiteSpace(s)).Select(s => s.Trim()).ToList()
+                        : null;
+                    try
+                    {
+                        using var doc = JsonSerializer.Deserialize<JsonDocument>(input)
+                            ?? throw new ArgumentException("stdin must be a JSON array of operations.");
+                        if (doc.RootElement.ValueKind != JsonValueKind.Array)
+                            throw new ArgumentException("stdin must be a JSON array of operations.");
+                        foreach (var op in doc.RootElement.EnumerateArray())
+                        {
+                            var kind = S(op, "op") ?? throw new ArgumentException("Each operation needs an \"op\" field.");
+                            var specId = S(op, "specId") ?? (kind == "create_specification"
+                                ? ""
+                                : throw new ArgumentException($"Operation '{kind}' needs \"specId\"."));
+                            switch (kind)
+                            {
+                                case "create_specification":
+                                {
+                                    var created = ws.CreateSpec(S(op, "title") ?? throw new ArgumentException("create_specification needs \"title\"."), S(op, "description") ?? "");
+                                    applied.Add(new { op = kind, id = created.Id });
+                                    break;
+                                }
+                                case "set_project_rules":
+                                    Amendments.SetProjectRules(ws, specId, Arr(op, "runtimes"), Arr(op, "libraries"), Arr(op, "tools"), Arr(op, "skills"), S(op, "notes"));
+                                    applied.Add(new { op = kind, specId });
+                                    break;
+                                case "add_group":
+                                {
+                                    var (_, gid) = Amendments.AddGroup(ws, specId, S(op, "title") ?? throw new ArgumentException("add_group needs \"title\"."), S(op, "description"), S(op, "parentGroupId"));
+                                    applied.Add(new { op = kind, id = gid });
+                                    break;
+                                }
+                                case "add_requirement":
+                                {
+                                    var title = S(op, "title") ?? throw new ArgumentException("add_requirement needs \"title\".");
+                                    var (_, rid, cids) = Amendments.AddRequirement(ws, specId, title, S(op, "groupId"), S(op, "description"), Arr(op, "criteria") ?? new List<string>());
+                                    applied.Add(new { op = kind, id = rid, criteria = cids });
+                                    break;
+                                }
+                                case "add_criterion":
+                                {
+                                    var (_, added) = Amendments.AddCriteria(ws, specId, S(op, "requirementId") ?? throw new ArgumentException("add_criterion needs \"requirementId\"."), new[] { S(op, "description") ?? throw new ArgumentException("add_criterion needs \"description\".") });
+                                    applied.Add(new { op = kind, addedCriteria = added });
+                                    break;
+                                }
+                                case "add_criteria":
+                                {
+                                    var (_, added) = Amendments.AddCriteria(ws, specId, S(op, "requirementId") ?? throw new ArgumentException("add_criteria needs \"requirementId\"."), Arr(op, "descriptions") ?? throw new ArgumentException("add_criteria needs \"descriptions\" array."));
+                                    applied.Add(new { op = kind, addedCriteria = added });
+                                    break;
+                                }
+                                case "update_requirement":
+                                    Amendments.UpdateRequirement(ws, specId, S(op, "requirementId") ?? throw new ArgumentException("update_requirement needs \"requirementId\"."), S(op, "title"), S(op, "description"));
+                                    applied.Add(new { op = kind, requirementId = S(op, "requirementId") });
+                                    break;
+                                default:
+                                    throw new ArgumentException($"Unknown operation '{kind}'. Supported: create_specification, set_project_rules, add_group, add_requirement, add_criterion, add_criteria, update_requirement.");
+                            }
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        Console.Error.WriteLine($"specman amend: stopped after {applied.Count} applied op(s): {ex.Message}");
+                        Console.WriteLine(JsonSerializer.Serialize(new { applied, error = ex.Message }, WorkspaceService.Options));
+                        return 1;
+                    }
+                    Console.WriteLine(JsonSerializer.Serialize(new { applied }, WorkspaceService.Options));
+                    return 0;
+                }
                 case "mcp":
                 {
                     // Stdio MCP server: stdout is reserved for JSON-RPC; log to stderr only.
@@ -255,6 +404,9 @@ public sealed class Program
           specman status          Print verification status (add --json for machine-readable output)
           specman report          Print the verification report (add --json)
           specman run             Run associated .NET tests and record results (add --json)
+          specman next            What to tackle first (interactive in a terminal; --json for harnesses)
+          specman verify <id>     Completion gate: run tests, PASS only if <id> passed with no regressions
+          specman amend           Apply JSON amendment operations from stdin (for harnesses/scripts)
           specman mcp             Start the MCP server on stdio (for OpenCode / MCP clients)
           specman serve [--port N] [--no-open] [--root DIR]
 

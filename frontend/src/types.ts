@@ -192,6 +192,25 @@ export interface AiTestSuggestion {
   source: string;
 }
 
+export interface SculptGroup {
+  title: string;
+  description: string;
+  requirements: AiDraftRequirement[];
+}
+
+export interface SculptModule {
+  title: string;
+  description: string;
+  groups: SculptGroup[];
+}
+
+export interface SavoSkillInfo {
+  name: string;
+  runtime?: string | null;
+  pack?: string | null;
+  installed: boolean;
+}
+
 export const STATE_LABELS: Record<string, string> = {
   notCovered: "Not covered",
   notRun: "Not run",

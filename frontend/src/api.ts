@@ -1,5 +1,5 @@
 import type {
-  AiDraftRequirement, AiStatus, AiTestSuggestion, ProjectRules, Report, RunRecord, SpecDocument, SpecSummary,
+  AiDraftRequirement, AiStatus, AiTestSuggestion, ProjectRules, Report, RunRecord, SavoSkillInfo, SculptModule, SpecDocument, SpecSummary,
 } from "./types";
 
 interface ProblemDetails {
@@ -54,7 +54,7 @@ export const api = {
   opencodeSignin: () =>
     request<{ launched: boolean; browserOpened: boolean; instructions: string }>("/api/v1/ai/opencode-signin", { method: "POST", body: "{}" }),
   aiModels: () => request<string[]>("/api/v1/ai/models"),
-  saveAiConfig: (cfg: { enabled: boolean; provider: string; model?: string | null; baseUrl?: string | null; apiKeyEnv?: string | null }) =>
+  saveAiConfig: (cfg: { enabled: boolean; provider: string; model?: string | null; baseUrl?: string | null; apiKeyEnv?: string | null; apiKey?: string | null }) =>
     request<unknown>("/api/v1/ai/config", { method: "PUT", body: JSON.stringify(cfg) }),
   aiChat: (messages: { role: string; content: string }[]) =>
     request<{ reply: string }>("/api/v1/ai/chat", { method: "POST", body: JSON.stringify({ messages }) }),
@@ -87,6 +87,54 @@ export const api = {
   aiSuggestText: (prompt: string, specId?: string) =>
     request<{ text: string }>("/api/v1/ai/suggest-text", {
       method: "POST", body: JSON.stringify({ prompt, specId }),
+    }),
+  savoSkills: () => request<SavoSkillInfo[]>("/api/v1/savo/skills"),
+  aiSculpt: (overview: string, signal?: AbortSignal) =>
+    request<{ modules: SculptModule[] }>("/api/v1/ai/sculpt", {
+      method: "POST", body: JSON.stringify({ overview }), signal,
+    }),
+  /** Streaming sculpt: progress events as planner/module agents complete, then the result. */
+  aiSculptStream: async (
+    overview: string,
+    signal: AbortSignal,
+    onProgress: (ev: { type: string; index?: number | null; total?: number | null; title?: string | null; failed?: boolean; titles?: string[] | null }) => void,
+  ): Promise<SculptModule[]> => {
+    const res = await fetch(`/api/v1/ai/sculpt/stream?overview=${encodeURIComponent(overview)}`, { signal });
+    if (!res.ok || !res.body) {
+      let msg = `Request failed (${res.status})`;
+      try { const p = await res.json() as { detail?: string; title?: string }; msg = p.detail ?? p.title ?? msg; } catch { /* keep default */ }
+      throw new Error(msg);
+    }
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    let pending = "";
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split("\n");
+      buffer = lines.pop() ?? "";
+      for (const line of lines) {
+        if (!line.trim() && !pending) continue;
+        pending = pending ? `${pending}\n${line}` : line;
+        let ev: { type: string; modules?: SculptModule[]; message?: string };
+        try {
+          ev = JSON.parse(pending) as { type: string; modules?: SculptModule[]; message?: string };
+        } catch {
+          continue; // incomplete JSON chunk — wait for the rest of the line
+        }
+        pending = "";
+        if (ev.type === "result") return ev.modules ?? [];
+        if (ev.type === "error") throw new Error(ev.message ?? "Sculpt failed.");
+        onProgress(ev);
+      }
+    }
+    throw new Error("Sculpting ended without a result — try again.");
+  },
+  aiImprove: (currentText: string, instruction: string, context?: string) =>
+    request<{ suggestedText: string }>("/api/v1/ai/improve", {
+      method: "POST", body: JSON.stringify({ currentText, instruction, context }),
     }),
   confirmManual: (specId: string, requirementId: string, confirmed: boolean) =>
     request<SpecDocument>(

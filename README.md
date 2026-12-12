@@ -206,7 +206,18 @@ OpenCode (`opencode.json` in your project):
 }
 ```
 
-Tools include `list_specifications`, `get_specification`, `create_specification`, `add_group`, `add_requirement`, `add_criterion`, **`add_criteria`** (bulk bullet points), `update_requirement`, `get_report`, `list_uncovered` ("what should I work on next?"), `get_requirement_status`, `run_tests`, `get_run`/`list_runs`, `generate_test_stubs`, plus AI-backed `ai_suggest_criteria`, `ai_draft_requirement`, and `ai_explain_failures`. Resources at `specman://specifications`, `specman://report`, `specman://runs`, and prompts like `draft_acceptance_criteria` and `write_tests_for_requirement` round it out. Typical agent loop: *"check what's uncovered, draft criteria for it, stub the tests, run them, tell me what's still red."*
+Tools include `list_specifications`, `get_specification`, `create_specification`, `set_project_rules`, `add_group`, `add_requirement`, `add_criterion`, **`add_criteria`** (bulk bullet points), `update_requirement`, `get_report`, `list_uncovered` ("what should I work on next?"), `get_requirement_status`, `run_tests`, `get_run`/`list_runs`, `generate_test_stubs`, plus AI-backed `ai_suggest_criteria`, `ai_draft_requirement`, and `ai_explain_failures`. Resources at `specman://specifications`, `specman://report`, `specman://runs`, and prompts like `draft_acceptance_criteria` and `write_tests_for_requirement` round it out. Typical agent loop: *"check what's uncovered, draft criteria for it, stub the tests, run them, tell me what's still red."*
+
+### Teach your agent with the Specman Savo skill
+
+Agents shouldn't guess this API — install the [`specman` skill](https://github.com/SavoCLI/specman) so OpenCode (or any Savo-aware agent) learns the amendment rules, verification states, and the full loop:
+
+```bash
+savo install github:SavoCLI/specman        # per-project
+savo install github:SavoCLI/specman -g     # everywhere
+```
+
+Then open your project in OpenCode, wire the MCP server as above, and say *"use specman"*. The agent reads the report and uncovered list, amends the spec through tools (IDs, revisions, and history handled for it), implements against the criteria, tags tests with `[SpecificationTest]`, runs verification, and reports by criterion ID — only what the evidence proves.
 
 ## Everything lives in your repo
 

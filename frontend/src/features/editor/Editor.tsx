@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type {
-  AiDraftRequirement, GroupNode, ProjectRules, Report, RequirementNode, SpecDocument, SpecNode,
+  AiDraftRequirement, GroupNode, ProjectRules, Report, RequirementNode, SavoSkillInfo, SculptModule, SpecDocument, SpecNode,
 } from "../../types";
 import { EMPTY_RULES, STATE_LABELS } from "../../types";
 import { RichText } from "../../shared/richText";
@@ -34,6 +34,132 @@ function SegBar({ counts }: { counts: Record<string, number> }) {
       {entries.map(([state, n]) => (
         <span key={state} className={`seg ${state}`} style={{ width: `${(100 * n) / total}%` }} />
       ))}
+    </div>
+  );
+}
+
+type DiffSeg = { text: string; kind: "same" | "del" | "add" };
+
+/** Word-level diff (LCS) so the user sees exactly which words leave (red) and arrive (green). */
+function diffWords(a: string, b: string): DiffSeg[] {
+  const ta = a.match(/\S+|\s+/g) ?? [];
+  const tb = b.match(/\S+|\s+/g) ?? [];
+  const n = ta.length; const m = tb.length;
+  const dp: number[][] = Array.from({ length: n + 1 }, () => new Array<number>(m + 1).fill(0));
+  const at = (x: number, y: number) => dp[x]?.[y] ?? 0;
+  for (let i = n - 1; i >= 0; i--) {
+    for (let j = m - 1; j >= 0; j--) {
+      const row = dp[i]; const next = dp[i + 1];
+      if (!row || !next) continue;
+      row[j] = ta[i] === tb[j] ? (next[j + 1] ?? 0) + 1 : Math.max(next[j] ?? 0, row[j + 1] ?? 0);
+    }
+  }
+  const segs: DiffSeg[] = [];
+  const push = (kind: DiffSeg["kind"], text: string) => {
+    const last = segs[segs.length - 1];
+    if (last && last.kind === kind) last.text += text;
+    else segs.push({ kind, text });
+  };
+  let i = 0; let j = 0;
+  while (i < n && j < m) {
+    if (ta[i] === tb[j]) { push("same", ta[i] ?? ""); i++; j++; }
+    else if (at(i + 1, j) >= at(i, j + 1)) { push("del", ta[i] ?? ""); i++; }
+    else { push("add", tb[j] ?? ""); j++; }
+  }
+  while (i < n) { push("del", ta[i] ?? ""); i++; }
+  while (j < m) { push("add", tb[j] ?? ""); j++; }
+  return segs;
+}
+
+/**
+ * Hovering any text field reveals a small "Improve" button. Clicking it opens an
+ * inline instruction box UNDER the field; the AI's revision renders as a red/green
+ * word diff with Use/Discard. Nothing changes until the user clicks Use.
+ */
+function ImproveWrap({ getText, context, onApply, children }: {
+  getText: () => string;
+  context?: string;
+  onApply: (text: string) => void;
+  children: React.ReactNode;
+}) {
+  const [open, setOpen] = useState(false);
+  const [instruction, setInstruction] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [suggestion, setSuggestion] = useState<string | null>(null);
+  const [baseText, setBaseText] = useState("");
+
+  async function runImprove() {
+    const current = getText();
+    if (!current.trim()) { setError("Type something first, then Improve can help."); return; }
+    setBaseText(current);
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await api.aiImprove(current, instruction.trim(), context);
+      setSuggestion(res.suggestedText);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "AI is not available right now.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function close() {
+    setOpen(false);
+    setSuggestion(null);
+    setInstruction("");
+    setError(null);
+  }
+
+  return (
+    <div className="field-with-improve">
+      {children}
+      <button
+        type="button"
+        className="improve-btn"
+        aria-expanded={open}
+        onClick={(e) => { e.stopPropagation(); setOpen((v) => !v); }}
+      >
+        Improve
+      </button>
+      {open && (
+        <div className="improve-box" onClick={(e) => e.stopPropagation()}>
+          <textarea
+            className="doc-input"
+            rows={2}
+            value={instruction}
+            placeholder="How should AI improve this? e.g. make it precise and add the duplicate-email case"
+            aria-label="How to improve this text"
+            autoFocus
+            onChange={(e) => setInstruction(e.target.value)}
+          />
+          <div className="ai-actions">
+            <button className="btn-primary" disabled={busy} onClick={() => void runImprove()}>
+              {busy ? "Improving…" : "Improve with AI"}
+            </button>
+            <button className="btn-ghost" onClick={close}>Cancel</button>
+          </div>
+          {error && <div className="fail-detail" role="alert">{error}</div>}
+          {suggestion !== null && (
+            <>
+              <div className="diff-view" aria-label="Suggested change — red deletes, green adds">
+                {diffWords(baseText, suggestion).map((s, idx) =>
+                  s.kind === "del"
+                    ? <del key={idx} className="diff-del">{s.text}</del>
+                    : s.kind === "add"
+                      ? <ins key={idx} className="diff-add">{s.text}</ins>
+                      : <span key={idx}>{s.text}</span>,
+                )}
+              </div>
+              <div className="ai-actions">
+                <button className="btn-primary" onClick={() => { onApply(suggestion); close(); }}>Use this</button>
+                <button className="btn-ghost" onClick={() => setSuggestion(null)}>Discard</button>
+              </div>
+            </>
+          )}
+        </div>
+      )}
     </div>
   );
 }
@@ -127,16 +253,310 @@ function RulesListField({ label, hint, values, placeholder, onCommit }: {
   return (
     <div className="rules-field">
       <label>{label} <span className="hint">— {hint}</span></label>
-      <input
-        className="ai-input"
+      <ImproveWrap
+        getText={() => values.join(", ")}
+        context={`${label} list for this project`}
+        onApply={(text) => onCommit(text.split(",").map((s) => s.trim()).filter(Boolean))}
+      >
+        <input
+          className="ai-input"
+          value={shown}
+          placeholder={placeholder}
+          aria-label={label}
+          onChange={(e) => setDraft(e.target.value)}
+          onBlur={commit}
+          onKeyDown={(e) => { if (e.key === "Enter") (e.target as HTMLInputElement).blur(); }}
+        />
+      </ImproveWrap>
+    </div>
+  );
+}
+
+/**
+ * Savo skills field: a textarea (one skill per line or comma-separated) whose
+ * suggestions are polled live from the Savo CLI — click a chip to add that skill.
+ */
+function SkillsField({ values, onCommit }: { values: string[]; onCommit: (v: string[]) => void }) {
+  const [draft, setDraft] = useState<string | null>(null);
+  const [available, setAvailable] = useState<SavoSkillInfo[]>([]);
+  const [loadErr, setLoadErr] = useState<string | null>(null);
+  const shown = draft ?? values.join("\n");
+
+  useEffect(() => {
+    let cancelled = false;
+    api.savoSkills()
+      .then((s) => { if (!cancelled) setAvailable(s); })
+      .catch((e) => { if (!cancelled) setLoadErr(e instanceof Error ? e.message : "Savo CLI unavailable"); });
+    return () => { cancelled = true; };
+  }, []);
+
+  const split = (text: string) => text.split(/[\n,]/).map((s) => s.trim()).filter(Boolean);
+  const commit = () => {
+    if (draft === null) return;
+    onCommit(split(draft));
+    setDraft(null);
+  };
+  const addSkill = (name: string) => {
+    const cur = split(shown);
+    if (!cur.includes(name)) cur.push(name);
+    onCommit(cur);
+    setDraft(null);
+  };
+
+  return (
+    <div className="rules-field">
+      <label>Savo skills <span className="hint">— one per line, or comma-separated</span></label>
+      <textarea
+        className="doc-input"
+        rows={2}
         value={shown}
-        placeholder={placeholder}
-        aria-label={label}
+        placeholder={"One skill per line (or comma-separated)\ne.g. dotnet-http"}
+        aria-label="Savo skills"
         onChange={(e) => setDraft(e.target.value)}
         onBlur={commit}
-        onKeyDown={(e) => { if (e.key === "Enter") (e.target as HTMLInputElement).blur(); }}
       />
+      {available.length > 0 ? (
+        <div className="skill-chips" aria-label="Skills available from the Savo CLI">
+          {available.slice(0, 48).map((s) => (
+            <button
+              key={s.name}
+              type="button"
+              className={`skill-chip ${values.includes(s.name) ? "chosen" : ""}`}
+              title={s.runtime && s.pack ? `${s.runtime} / ${s.pack}` : s.name}
+              onMouseDown={(e) => { e.preventDefault(); addSkill(s.name); }}
+            >
+              {s.name}
+            </button>
+          ))}
+        </div>
+      ) : loadErr ? (
+        <p className="muted">Couldn't load skills from the Savo CLI — type them manually. ({loadErr})</p>
+      ) : (
+        <p className="muted">Loading skills from the Savo CLI…</p>
+      )}
     </div>
+  );
+}
+
+/**
+ * Fresh-project sculpting: describe the project in plain words, AI proposes the full
+ * module/group/requirement skeleton, the user edits the proposal inline, then creates it.
+ */
+function SculptCard({ onApply }: { onApply: (modules: SculptModule[]) => void }) {
+  const [overview, setOverview] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [draft, setDraft] = useState<SculptModule[] | null>(null);
+  const [elapsed, setElapsed] = useState(0);
+  const abortRef = useRef<AbortController | null>(null);
+
+  const [progress, setProgress] = useState<{ title: string; state: "pending" | "done" | "failed" }[]>([]);
+
+  async function sculpt() {
+    if (!overview.trim() || busy) return;
+    const controller = new AbortController();
+    abortRef.current = controller;
+    setBusy(true);
+    setError(null);
+    setProgress([]);
+    setElapsed(0);
+    const started = Date.now();
+    const timer = window.setInterval(() => setElapsed(Math.floor((Date.now() - started) / 1000)), 500);
+    try {
+      const modules = await api.aiSculptStream(overview.trim(), controller.signal, (ev) => {
+        if (ev.type === "planned" && ev.titles) {
+          setProgress(ev.titles.map((t) => ({ title: t, state: "pending" as const })));
+        } else if (ev.type === "module" && ev.index) {
+          const idx = ev.index - 1;
+          setProgress((prev) => prev.map((p, i) => (i === idx
+            ? { title: ev.title ?? p.title, state: ev.failed ? "failed" as const : "done" as const }
+            : p)));
+        }
+      });
+      if (modules.length === 0) setError("AI returned no modules — try describing it differently.");
+      else setDraft(modules);
+    } catch (e) {
+      if (e instanceof DOMException && e.name === "AbortError") {
+        setError(null);
+      } else {
+        setError(e instanceof Error ? e.message : "AI is not available right now.");
+      }
+    } finally {
+      window.clearInterval(timer);
+      abortRef.current = null;
+      setBusy(false);
+      setProgress([]);
+    }
+  }
+
+  const autoRows = (v?: string) => Math.min(8, Math.max(1, Math.ceil((v ?? "").length / 72) + 1));
+
+  function removeModule(mi: number) {
+    setDraft((prev) => prev?.filter((_, j) => j !== mi) ?? prev);
+  }
+  function removeGroup(mi: number, gi: number) {
+    setDraft((prev) => prev?.map((m, j) => (j !== mi ? m : { ...m, groups: m.groups.filter((_, k) => k !== gi) })) ?? prev);
+  }
+  function removeReq(mi: number, gi: number, ri: number) {
+    setDraft((prev) => prev?.map((m, j) => (j !== mi ? m : {
+      ...m,
+      groups: m.groups.map((g, k) => (k !== gi ? g : { ...g, requirements: g.requirements.filter((_, l) => l !== ri) })),
+    })) ?? prev);
+  }
+
+  function patchModule(i: number, patch: Partial<SculptModule>) {
+    setDraft((prev) => prev?.map((m, j) => (j === i ? { ...m, ...patch } : m)) ?? prev);
+  }
+  function patchGroup(mi: number, gi: number, patch: Partial<SculptModule["groups"][number]>) {
+    setDraft((prev) => prev?.map((m, j) => j !== mi ? m : {
+      ...m, groups: m.groups.map((g, k) => (k === gi ? { ...g, ...patch } : g)),
+    }) ?? prev);
+  }
+  function patchReq(mi: number, gi: number, ri: number, patch: Partial<AiDraftRequirement>) {
+    setDraft((prev) => prev?.map((m, j) => j !== mi ? m : {
+      ...m,
+      groups: m.groups.map((g, k) => k !== gi ? g : {
+        ...g, requirements: g.requirements.map((r, l) => (l === ri ? { ...r, ...patch } : r)),
+      }),
+    }) ?? prev);
+  }
+
+  return (
+    <section className="rules-card sculpt-card" aria-label="Sculpt this specification with AI">
+      <div className="rules-head">
+        <h2>Describe your project</h2>
+        <span className="muted">Plain words are fine — AI sculpts the modules, groups and requirements. You edit the suggestion before it lands.</span>
+      </div>
+      <textarea
+        className="doc-input"
+        rows={4}
+        value={overview}
+        placeholder="e.g. A TypeScript compiler that turns legal TypeScript into fast machine code. It needs a tokeniser, a parser that builds an AST, type checking, and code generation."
+        aria-label="Describe what you are building"
+        onChange={(e) => setOverview(e.target.value)}
+      />
+      <div className="ai-actions">
+        <button className="btn-primary" disabled={busy || !overview.trim()} onClick={() => void sculpt()}>
+          {busy ? `Sculpting… ${elapsed}s` : "Sculpt my specification with AI"}
+        </button>
+        {busy && (
+          <button className="btn-ghost" onClick={() => abortRef.current?.abort()}>
+            Cancel
+          </button>
+        )}
+        {busy && <span className="muted">A planner agent maps the modules first, then one AI per module fills in the details — in parallel. You can cancel any time.</span>}
+      </div>
+      {busy && (
+        <div className="sculpt-progress" role="status" aria-live="polite">
+          {progress.length === 0 ? (
+            <p>○ Planning your modules…</p>
+          ) : (
+            progress.map((p) => (
+              <p key={p.title} className={p.state}>
+                <span aria-hidden>{p.state === "done" ? "✓" : p.state === "failed" ? "✗" : "○"}</span>{" "}
+                {p.title}
+                {p.state === "pending" ? " — writing…" : p.state === "failed" ? " — couldn't finish (fill in by hand)" : " — done"}
+              </p>
+            ))
+          )}
+        </div>
+      )}
+      {error && <div className="fail-detail" role="alert">{error}</div>}
+
+      {draft && (
+        <div className="sculpt-preview">
+          <p className="muted">Here's the AI's draft — edit anything, then create it:</p>
+          {draft.map((mod, mi) => (
+            <div className="sculpt-module-card" key={mi}>
+              <div className="sculpt-head">
+                <span className="muted">Module {mi + 1}</span>
+                <button className="btn-text danger" onClick={() => removeModule(mi)}>Delete module</button>
+              </div>
+              <input
+                className="doc-input sculpt-title"
+                value={mod.title}
+                aria-label={`Module ${mi + 1} name`}
+                onChange={(e) => patchModule(mi, { title: e.target.value })}
+              />
+              <textarea
+                className="doc-input"
+                rows={autoRows(mod.description)}
+                value={mod.description}
+                placeholder="Module description (optional)"
+                aria-label={`Module ${mod.title} description`}
+                onChange={(e) => patchModule(mi, { description: e.target.value })}
+              />
+              {mod.groups.map((grp, gi) => (
+                <div className="sculpt-group" key={gi}>
+                  <div className="sculpt-head">
+                    <input
+                      className="doc-input sculpt-title"
+                      value={grp.title}
+                      aria-label={`Group ${grp.title} name`}
+                      onChange={(e) => patchGroup(mi, gi, { title: e.target.value })}
+                    />
+                    <button className="btn-text danger" onClick={() => removeGroup(mi, gi)}>Delete group</button>
+                  </div>
+                  <textarea
+                    className="doc-input"
+                    rows={autoRows(grp.description)}
+                    value={grp.description}
+                    placeholder="Group description (optional)"
+                    aria-label={`Group ${grp.title} description`}
+                    onChange={(e) => patchGroup(mi, gi, { description: e.target.value })}
+                  />
+                  {grp.requirements.map((req, ri) => (
+                    <div className="sculpt-req" key={ri}>
+                      <div className="sculpt-head">
+                        <input
+                          className="doc-input"
+                          value={req.title}
+                          aria-label={`Requirement ${req.title} title`}
+                          onChange={(e) => patchReq(mi, gi, ri, { title: e.target.value })}
+                        />
+                        <button className="btn-text danger" onClick={() => removeReq(mi, gi, ri)}>Delete</button>
+                      </div>
+                      <textarea
+                        className="doc-input"
+                        rows={autoRows(req.description)}
+                        value={req.description}
+                        placeholder="Requirement description (optional)"
+                        aria-label={`Requirement ${req.title} description`}
+                        onChange={(e) => patchReq(mi, gi, ri, { description: e.target.value })}
+                      />
+                      <span className="field-label" style={{ marginTop: 4 }}>Checklist items</span>
+                      {req.criteria.map((c, ci) => (
+                        <div className="crit-row" key={ci}>
+                          <input
+                            className="crit-input"
+                            value={c}
+                            placeholder="What must be true?"
+                            aria-label={`Checklist item ${ci + 1} for ${req.title}`}
+                            onChange={(e) => patchReq(mi, gi, ri, { criteria: req.criteria.map((x, j) => (j === ci ? e.target.value : x)) })}
+                          />
+                          <button className="btn-text danger" onClick={() => patchReq(mi, gi, ri, { criteria: req.criteria.filter((_, j) => j !== ci) })}>
+                            Delete
+                          </button>
+                        </div>
+                      ))}
+                      <button className="btn-text" onClick={() => patchReq(mi, gi, ri, { criteria: [...req.criteria, ""] })}>
+                        + Add checklist item
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              ))}
+            </div>
+          ))}
+          <div className="ai-actions" style={{ marginTop: 14 }}>
+            <button className="btn-primary" onClick={() => { onApply(draft); setDraft(null); }}>
+              Create from this
+            </button>
+            <button className="btn-ghost" onClick={() => setDraft(null)}>Discard</button>
+          </div>
+        </div>
+      )}
+    </section>
   );
 }
 
@@ -184,19 +604,24 @@ function ProjectInfo({ doc, onChange }: { doc: SpecDocument; onChange: (doc: Spe
           placeholder="e.g. Docker, GitHub Actions" onCommit={(v) => setRules({ tools: v })} />
         <RulesListField label="Libraries" hint="separate with commas" values={rules.libraries}
           placeholder="e.g. Entity Framework Core, xUnit" onCommit={(v) => setRules({ libraries: v })} />
-        <RulesListField label="Savo skills" hint="see savo skills fetch remote" values={rules.skills}
-          placeholder="e.g. dotnet-http, ecma-vite-react" onCommit={(v) => setRules({ skills: v })} />
+        <SkillsField values={rules.skills} onCommit={(v) => setRules({ skills: v })} />
       </div>
       <div className="rules-field rules-notes">
         <label>Anything else AI should know first</label>
-        <textarea
-          className="doc-input"
-          rows={2}
-          value={rules.notes}
-          placeholder="Conventions, things to avoid, tricky areas…"
-          aria-label="Project notes"
-          onChange={(e) => setRules({ notes: e.target.value })}
-        />
+        <ImproveWrap
+          getText={() => rules.notes}
+          context="Project notes an AI coding agent should know first"
+          onApply={(v) => setRules({ notes: v })}
+        >
+          <textarea
+            className="doc-input"
+            rows={2}
+            value={rules.notes}
+            placeholder="Conventions, things to avoid, tricky areas…"
+            aria-label="Project notes"
+            onChange={(e) => setRules({ notes: e.target.value })}
+          />
+        </ImproveWrap>
       </div>
       {err && (
         <div role="alert">
@@ -206,6 +631,9 @@ function ProjectInfo({ doc, onChange }: { doc: SpecDocument; onChange: (doc: Spe
           }}>
             Connect OpenCode
           </button>
+          <p className="muted" style={{ marginTop: 6 }}>
+            Or set OPENCODE_API_KEY or SPECMAN_AI_API_KEY in the environment that launches Specman, then restart Specman.
+          </p>
         </div>
       )}
       {suggestion && (
@@ -252,6 +680,10 @@ function InlineAi({ docId, kind, targetId, targetTitle, onApplyCriteria, onInser
   const [open, setOpen] = useState(false);
   const [connectMsg, setConnectMsg] = useState<string | null>(null);
   const [waitingConnect, setWaitingConnect] = useState(false);
+  const [showKeyForm, setShowKeyForm] = useState(false);
+  const [keyProvider, setKeyProvider] = useState("opencode-go");
+  const [keyModel, setKeyModel] = useState("");
+  const [keyValue, setKeyValue] = useState("");
 
   // After clicking Connect: poll until OpenCode answers, then clear the error.
   useEffect(() => {
@@ -342,11 +774,51 @@ function InlineAi({ docId, kind, targetId, targetTitle, onApplyCriteria, onInser
       {error && (
         <div className="fail-detail" role="alert">
           {error}
-          <div style={{ marginTop: 8 }}>
+          <div style={{ marginTop: 8, display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
             <button className="btn-primary" disabled={busy !== null} onClick={() => void connectOpenCode()}>
               {waitingConnect ? "Waiting for you to approve in the browser…" : "Connect OpenCode"}
             </button>
+            <button className="btn-ghost" onClick={() => setShowKeyForm((v) => !v)}>
+              {showKeyForm ? "Hide key form" : "Use an API key instead"}
+            </button>
           </div>
+          {showKeyForm && (
+            <div style={{ marginTop: 10, display: "flex", flexDirection: "column", gap: 8, maxWidth: 360 }}>
+              <select className="mini" aria-label="AI provider for API key" value={keyProvider}
+                onChange={(e) => setKeyProvider(e.target.value)}>
+                <option value="opencode-go">OpenCode Go</option>
+                <option value="opencode-zen">OpenCode Zen</option>
+                <option value="openai">OpenAI</option>
+                <option value="openai-compatible">Other (needs address in ai.json)</option>
+              </select>
+              <input className="ai-input" value={keyModel} placeholder="Model — e.g. kimi-k3 (OpenCode Go) or gpt-5.4 (OpenAI)"
+                aria-label="Model for API key provider" onChange={(e) => setKeyModel(e.target.value)} />
+              <span className="muted">
+                {keyProvider === "opencode-go"
+                  ? "OpenCode Go only includes its paid catalogue — free models like muse-ember-1.1-free belong to Zen/OpenCode CLI. If you ask Go for one, Specman retries via Zen automatically."
+                  : keyProvider === "opencode-zen"
+                    ? "Zen includes the free models (e.g. muse-ember-1.1-free) and paid ones, with the same key."
+                    : "Use the exact model id from your provider's model list."}
+              </span>
+              <input className="ai-input" type="password" value={keyValue} placeholder="Paste your API key"
+                aria-label="API key" autoComplete="off" onChange={(e) => setKeyValue(e.target.value)} />
+              <button className="btn-primary" disabled={!keyValue.trim() || busy !== null}
+                onClick={() => void run("key", async () => {
+                  await api.saveAiConfig({
+                    enabled: true, provider: keyProvider,
+                    model: keyModel.trim() || null, baseUrl: null, apiKeyEnv: null,
+                    apiKey: keyValue.trim() || null,
+                  });
+                  setKeyValue("");
+                  setShowKeyForm(false);
+                  setError(null);
+                  setConnectMsg("Key saved ✓ — now click the AI button again.");
+                })}>
+                Save key &amp; try again
+              </button>
+              <p className="muted">Saved in .specman/ai.json on this computer — don't commit that file. (Env vars work too: OPENCODE_API_KEY / OPENAI_API_KEY, then restart Specman.)</p>
+            </div>
+          )}
           {connectMsg && <p style={{ whiteSpace: "pre-wrap", marginTop: 8 }}>{connectMsg}</p>}
         </div>
       )}
@@ -446,17 +918,23 @@ export function Editor({ doc, report, focusReqId, focusGroupId, selectedId, onSe
       );
     }
     return (
-      <textarea
-        className="req-textarea"
-        rows={Math.min(8, Math.max(2, Math.ceil(value.length / 80) + 1))}
-        value={value}
-        placeholder={placeholder}
-        aria-label={aria}
-        onClick={(e) => e.stopPropagation()}
-        onChange={(e) => onSave(e.target.value)}
-      />
+      <ImproveWrap getText={() => value} context={aria} onApply={onSave}>
+        <textarea
+          className="req-textarea"
+          rows={Math.min(8, Math.max(2, Math.ceil(value.length / 80) + 1))}
+          value={value}
+          placeholder={placeholder}
+          aria-label={aria}
+          onClick={(e) => e.stopPropagation()}
+          onChange={(e) => onSave(e.target.value)}
+        />
+      </ImproveWrap>
     );
   }
+  const [coachDismissed, setCoachDismissed] = useState<string | null>(null);
+  const [coachExplain, setCoachExplain] = useState<string | null>(null);
+  const [coachRules, setCoachRules] = useState<ProjectRules | null>(null);
+  const [coachBusy, setCoachBusy] = useState(false);
   const [newModuleName, setNewModuleName] = useState("");
   const [newModuleDesc, setNewModuleDesc] = useState("");
   const armTimer = useRef<number | undefined>(undefined);
@@ -614,6 +1092,38 @@ export function Editor({ doc, report, focusReqId, focusGroupId, selectedId, onSe
     focusSoon(`#group-title-${CSS.escape(id)}`);
   }
 
+  function applySculpt(modules: SculptModule[]) {
+    mutate((d) => {
+      const prefix = prefixFor(d.id);
+      let reqCounter = 0;
+      const mkReq = (draft: AiDraftRequirement): RequirementNode => {
+        reqCounter++;
+        const id = `${prefix}-${String(reqCounter).padStart(3, "0")}`;
+        let ci = 0;
+        return {
+          type: "requirement", id, title: draft.title.trim(), description: draft.description.trim(),
+          verificationMode: "automated",
+          acceptanceCriteria: draft.criteria.map((c) => c.trim()).filter(Boolean)
+            .map((c) => ({ id: `${id}-${String.fromCharCode(65 + ci++)}`, description: c })),
+        };
+      };
+      d.nodes = modules
+        .filter((m) => m.title.trim())
+        .map((m) => ({
+          type: "group" as const, id: newGroupId(), title: m.title.trim(), description: m.description.trim(),
+          children: m.groups
+            .filter((g) => g.title.trim())
+            .map((g) => ({
+              type: "group" as const, id: newGroupId(), title: g.title.trim(), description: g.description.trim(),
+              children: g.requirements.filter((r) => r.title.trim()).map(mkReq),
+            })),
+        }));
+    });
+    window.setTimeout(() => {
+      document.querySelector(".module")?.scrollIntoView({ behavior: "smooth", block: "start" });
+    }, 80);
+  }
+
   function addModule() {
     const name = newModuleName.trim();
     if (!name) return;
@@ -652,16 +1162,25 @@ export function Editor({ doc, report, focusReqId, focusGroupId, selectedId, onSe
       >
         <div className="req-head">
           <span className="req-id">{req.id}</span>
-          <input
-            className="req-title"
-            value={req.title}
-            placeholder="Requirement title"
-            aria-label={`Requirement ${req.id} title`}
-            onChange={(e) => mutate((d) => {
+          <ImproveWrap
+            getText={() => req.title}
+            context={`Requirement ${req.id}`}
+            onApply={(v) => mutate((d) => {
               const n = findNode(d.nodes, req.id);
-              if (n) n.title = e.target.value;
+              if (n) n.title = v;
             })}
-          />
+          >
+            <input
+              className="req-title"
+              value={req.title}
+              placeholder="Requirement title"
+              aria-label={`Requirement ${req.id} title`}
+              onChange={(e) => mutate((d) => {
+                const n = findNode(d.nodes, req.id);
+                if (n) n.title = e.target.value;
+              })}
+            />
+          </ImproveWrap>
           {ver && <StatePill state={ver.state} />}
           <button className="btn-text" onClick={(e) => { e.stopPropagation(); toggle(); }} aria-expanded={isOpen}>
             {isOpen ? "Hide" : "Details"}
@@ -693,17 +1212,27 @@ export function Editor({ doc, report, focusReqId, focusGroupId, selectedId, onSe
                 <div className="crit-row" key={c.id}>
                   <span className={`dot ${target?.state ?? "notCovered"}`} title={STATE_LABELS[target?.state ?? "notCovered"]} />
                   <span className="crit-id">{c.id}</span>
-                  <input
-                    className="crit-input"
-                    value={c.description}
-                    placeholder="What must be true?"
-                    aria-label={`Criterion ${c.id}`}
-                    onChange={(e) => mutate((d) => {
+                  <ImproveWrap
+                    getText={() => c.description}
+                    context={`Checklist item ${c.id} of requirement ${req.id}`}
+                    onApply={(v) => mutate((d) => {
                       const r = findNode(d.nodes, req.id);
                       const crit = r?.type === "requirement" ? r.acceptanceCriteria.find((x) => x.id === c.id) : undefined;
-                      if (crit) crit.description = e.target.value;
+                      if (crit) crit.description = v;
                     })}
-                  />
+                  >
+                    <input
+                      className="crit-input"
+                      value={c.description}
+                      placeholder="What must be true?"
+                      aria-label={`Criterion ${c.id}`}
+                      onChange={(e) => mutate((d) => {
+                        const r = findNode(d.nodes, req.id);
+                        const crit = r?.type === "requirement" ? r.acceptanceCriteria.find((x) => x.id === c.id) : undefined;
+                        if (crit) crit.description = e.target.value;
+                      })}
+                    />
+                  </ImproveWrap>
                   <button
                     className={`btn-text danger ${armedDelete === c.id ? "armed" : ""}`}
                     onClick={() => armDelete(c.id, () => mutate((d) => {
@@ -905,17 +1434,26 @@ export function Editor({ doc, report, focusReqId, focusGroupId, selectedId, onSe
         >
           <div className="module-head">
             {compIdx !== undefined && <span className="module-num">{String(compIdx).padStart(2, "0")}</span>}
-            <input
-              id={`group-title-${group.id}`}
-              className="module-title"
-              value={group.title}
-              placeholder="Name this module — e.g. Tokeniser"
-              aria-label={`Module title`}
-              onChange={(e) => mutate((d) => {
+            <ImproveWrap
+              getText={() => group.title}
+              context={`Module name in the specification (currently: ${group.title || "unnamed"})`}
+              onApply={(v) => mutate((d) => {
                 const n = findNode(d.nodes, group.id);
-                if (n) n.title = e.target.value;
+                if (n) n.title = v;
               })}
-            />
+            >
+              <input
+                id={`group-title-${group.id}`}
+                className="module-title"
+                value={group.title}
+                placeholder="Name this module — e.g. Tokeniser"
+                aria-label={`Module title`}
+                onChange={(e) => mutate((d) => {
+                  const n = findNode(d.nodes, group.id);
+                  if (n) n.title = e.target.value;
+                })}
+              />
+            </ImproveWrap>
             {counts.reqs > 0 && (
               <span className="module-counts">{counts.reqs} requirement{counts.reqs === 1 ? "" : "s"}</span>
             )}
@@ -1006,18 +1544,27 @@ export function Editor({ doc, report, focusReqId, focusGroupId, selectedId, onSe
         onClick={() => onSelect("group", group.id)}
       >
         <div style={{ display: "flex", gap: 8, alignItems: "flex-start" }}>
-          <input
-            id={`group-title-${group.id}`}
-            className="detail-title"
-            style={{ flex: 1 }}
-            value={group.title}
-            placeholder="Section name — e.g. Known issues"
-            aria-label="Detail section title"
-            onChange={(e) => mutate((d) => {
+          <ImproveWrap
+            getText={() => group.title}
+            context={`Section name in the specification (currently: ${group.title || "unnamed"})`}
+            onApply={(v) => mutate((d) => {
               const n = findNode(d.nodes, group.id);
-              if (n) n.title = e.target.value;
+              if (n) n.title = v;
             })}
-          />
+          >
+            <input
+              id={`group-title-${group.id}`}
+              className="detail-title"
+              style={{ flex: 1 }}
+              value={group.title}
+              placeholder="Section name — e.g. Known issues"
+              aria-label="Detail section title"
+              onChange={(e) => mutate((d) => {
+                const n = findNode(d.nodes, group.id);
+                if (n) n.title = e.target.value;
+              })}
+            />
+          </ImproveWrap>
           <button
             className={`btn-text danger ${armedDelete === group.id ? "armed" : ""}`}
             onClick={(e) => { e.stopPropagation(); armDelete(group.id, () => mutate((d) => { removeFrom(d.nodes, group.id); })); }}
@@ -1051,29 +1598,158 @@ export function Editor({ doc, report, focusReqId, focusGroupId, selectedId, onSe
     );
   }
 
+  // Next-step coach: exactly one useful action, derived from live verification state.
+  const reqStates = report?.requirements ?? [];
+  const firstOf = (state: string) => reqStates.find((r) => r.state === state);
+  const countOf = (state: string) => reqStates.filter((r) => r.state === state).length;
+  const totalReqs = allNodes(doc.nodes).filter((n) => n.type === "requirement").length;
+  const rules = doc.projectRules ?? EMPTY_RULES;
+  const rulesEmpty = rules.runtimes.length === 0 && rules.libraries.length === 0
+    && rules.tools.length === 0 && rules.skills.length === 0 && !rules.notes.trim();
+  const showReq = (id: string) => {
+    setExpanded((prev) => new Set(prev).add(id));
+    onSelect("requirement", id);
+    scrollToId(`req-${id}`);
+  };
+  const nextStep: { key: string; tone: string; title: string; text: string; actionLabel: string | null; onAction: () => Promise<void> | void } | null =
+    totalReqs === 0
+      ? {
+          key: "empty", tone: "", title: "Start with a module",
+          text: "Describe your project above and let AI sculpt the modules for you — or add a module at the bottom of this page.",
+          actionLabel: null, onAction: () => {},
+        }
+      : firstOf("failed")
+        ? {
+            key: `failed:${firstOf("failed")!.requirementId}`, tone: "warn",
+            title: "Something is broken",
+            text: `${countOf("failed")} requirement(s) are failing their tests, starting with ${firstOf("failed")!.requirementId}. Let AI explain why, in plain English.`,
+            actionLabel: "Explain with AI",
+            onAction: async () => {
+              setCoachBusy(true);
+              try { setCoachExplain((await api.aiExplainFailures()).explanation); }
+              catch (e) { setCoachExplain(e instanceof Error ? e.message : "AI is not available right now."); }
+              finally { setCoachBusy(false); }
+            },
+          }
+        : firstOf("blocked")
+          ? {
+              key: `blocked:${firstOf("blocked")!.requirementId}`, tone: "warn",
+              title: "Tests couldn't run",
+              text: `${firstOf("blocked")!.requirementId} is blocked — verification couldn't complete (usually a build error). Open it to see the error.`,
+              actionLabel: `Show me ${firstOf("blocked")!.requirementId}`,
+              onAction: () => showReq(firstOf("blocked")!.requirementId),
+            }
+          : firstOf("notCovered")
+            ? {
+                key: `notCovered:${firstOf("notCovered")!.requirementId}`, tone: "",
+                title: "Prove your requirements",
+                text: `${countOf("passed")} of ${totalReqs} requirements are verified. ${countOf("notCovered")} have no tests yet — start with ${firstOf("notCovered")!.requirementId}: open it, click ✦ AI → Write the tests.`,
+                actionLabel: `Show me ${firstOf("notCovered")!.requirementId}`,
+                onAction: () => showReq(firstOf("notCovered")!.requirementId),
+              }
+            : firstOf("notRun")
+              ? {
+                  key: "notRun", tone: "",
+                  title: "Time to check everything",
+                  text: "Some tests exist but haven't been run yet. Press Run Tests (top right) to see what's really passing.",
+                  actionLabel: null, onAction: () => {},
+                }
+              : firstOf("manual")
+                ? {
+                    key: `manual:${firstOf("manual")!.requirementId}`, tone: "",
+                    title: "Needs a human check",
+                    text: `${firstOf("manual")!.requirementId} is marked for manual verification. Open it, check it yourself, and click “I checked this”.`,
+                    actionLabel: `Show me ${firstOf("manual")!.requirementId}`,
+                    onAction: () => showReq(firstOf("manual")!.requirementId),
+                  }
+                : rulesEmpty
+                  ? {
+                      key: "rules", tone: "",
+                      title: "Tell AI about your project",
+                      text: "One minute filling in the project info below (runtime, libraries, tools, skills) means every AI session starts with the right context.",
+                      actionLabel: "Fill in project info with AI",
+                      onAction: async () => {
+                        setCoachBusy(true);
+                        try { setCoachRules(await api.aiSuggestProjectRules(doc.id)); }
+                        catch (e) { setCoachExplain(e instanceof Error ? e.message : "AI is not available right now."); }
+                        finally { setCoachBusy(false); }
+                      },
+                    }
+                  : totalReqs > 0 && countOf("passed") === totalReqs
+                    ? {
+                        key: "done", tone: "ok",
+                        title: "All verified ✓",
+                        text: `Every requirement has passing test evidence in the latest run. Keep it that way: after any change, press Run Tests.`,
+                        actionLabel: null, onAction: () => {},
+                      }
+                    : null;
+
   return (
     <div className="page">
-      <input
-        className="doc-title"
-        value={doc.title}
-        placeholder="Untitled specification"
-        aria-label="Specification title"
-        onChange={(e) => mutate((d) => { d.title = e.target.value; })}
-      />
-      <div className="doc-desc">
-        <textarea
-          className="req-textarea"
-          rows={Math.min(6, Math.max(1, Math.ceil((doc.description?.length ?? 0) / 90) + 1))}
-          value={doc.description ?? ""}
-          placeholder="One or two sentences: what is this project?"
-          aria-label="Specification description"
-          onChange={(e) => mutate((d) => { d.description = e.target.value; })}
+      <ImproveWrap
+        getText={() => doc.title}
+        context="The title of this specification document"
+        onApply={(v) => mutate((d) => { d.title = v; })}
+      >
+        <input
+          className="doc-title"
+          value={doc.title}
+          placeholder="Untitled specification"
+          aria-label="Specification title"
+          onChange={(e) => mutate((d) => { d.title = e.target.value; })}
         />
+      </ImproveWrap>
+      <div className="doc-desc">
+        <ImproveWrap
+          getText={() => doc.description ?? ""}
+          context="The opening description of this specification"
+          onApply={(v) => mutate((d) => { d.description = v; })}
+        >
+          <textarea
+            className="req-textarea"
+            rows={Math.min(6, Math.max(1, Math.ceil((doc.description?.length ?? 0) / 90) + 1))}
+            value={doc.description ?? ""}
+            placeholder="One or two sentences: what is this project?"
+            aria-label="Specification description"
+            onChange={(e) => mutate((d) => { d.description = e.target.value; })}
+          />
+        </ImproveWrap>
       </div>
       <p className="doc-hint">
         Modules are the main parts of your project. Inside a module, add a detail section for notes and known issues,
         and requirements for things that must be true. Every module, group and requirement has its own AI buttons — results appear right underneath, ready to add.
       </p>
+
+      {nextStep && coachDismissed !== nextStep.key && (
+        <div className={`next-step-card ${nextStep.tone}`} role="status">
+          <h3>{nextStep.title}</h3>
+          <p>{nextStep.text}</p>
+          <div className="ai-actions">
+            {nextStep.actionLabel && (
+              <button className="btn-primary" disabled={coachBusy} onClick={() => void nextStep.onAction()}>
+                {coachBusy ? "Working…" : nextStep.actionLabel}
+              </button>
+            )}
+            <button className="btn-ghost" onClick={() => setCoachDismissed(nextStep.key)}>Got it</button>
+          </div>
+          {coachExplain && <p style={{ whiteSpace: "pre-wrap" }}>{coachExplain}</p>}
+          {coachRules && (
+            <div>
+              {coachRules.runtimes.length > 0 && <p><b>Runtime:</b> {coachRules.runtimes.join(", ")}</p>}
+              {coachRules.libraries.length > 0 && <p><b>Libraries:</b> {coachRules.libraries.join(", ")}</p>}
+              {coachRules.tools.length > 0 && <p><b>Tools:</b> {coachRules.tools.join(", ")}</p>}
+              {coachRules.skills.length > 0 && <p><b>Savo skills:</b> {coachRules.skills.join(", ")}</p>}
+              {coachRules.notes && <p>{coachRules.notes}</p>}
+              <div className="ai-actions">
+                <button className="btn-primary" onClick={() => { onApplyRules(coachRules); setCoachRules(null); }}>Use these</button>
+                <button className="btn-ghost" onClick={() => setCoachRules(null)}>Discard</button>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {totalReqs === 0 && <SculptCard onApply={applySculpt} />}
 
       <ProjectInfo doc={doc} onChange={onChange} />
 

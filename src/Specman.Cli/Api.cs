@@ -1,5 +1,6 @@
 using System.ComponentModel.DataAnnotations;
 using System.Text.Json;
+using System.Threading.Channels;
 using System.Text.Json.Nodes;
 using Specman.Core;
 using Specman.Core.Ai;
@@ -20,7 +21,7 @@ public sealed record SaveSpecRequest(
 public sealed record RunRequest;
 public sealed record ManualConfirmRequest(bool Confirmed, string? ConfirmedBy);
 
-public sealed record AiConfigRequest(bool Enabled, string Provider, string? Model, string? BaseUrl, string? ApiKeyEnv);
+public sealed record AiConfigRequest(bool Enabled, string Provider, string? Model, string? BaseUrl, string? ApiKeyEnv, string? ApiKey = null);
 public sealed record AiChatRequest(List<AiMessageDto> Messages);
 public sealed record AiMessageDto(string Role, string Content);
 public sealed record AiSuggestCriteriaRequest(string SpecId, string RequirementId);
@@ -29,6 +30,8 @@ public sealed record AiSuggestTestsRequest(string SpecId, string RequirementId);
 public sealed record AiSuggestRulesRequest(string SpecId);
 public sealed record AiSuggestRequirementsRequest(string SpecId, string GroupId);
 public sealed record AiSuggestTextRequest(string Prompt, string? SpecId);
+public sealed record AiImproveRequest(string CurrentText, string? Instruction, string? Context);
+public sealed record AiSculptRequest(string Overview);
 
 /// <summary>
 /// Thin HTTP layer over Specman.Core services (per Savo dotnet-http: DTOs in/out,
@@ -167,6 +170,7 @@ public static class SpecmanApi
 
         api.MapPut("/ai/config", (AiConfigRequest req, WorkspaceService ws) =>
         {
+            var existing = AiConfig.Load(ws.RootDir);
             var config = new AiConfig
             {
                 Enabled = req.Enabled,
@@ -174,6 +178,8 @@ public static class SpecmanApi
                 Model = req.Model,
                 BaseUrl = req.BaseUrl,
                 ApiKeyEnv = req.ApiKeyEnv,
+                // Blank/absent key in the request preserves the stored one (form fields resubmit empty).
+                ApiKey = !string.IsNullOrWhiteSpace(req.ApiKey) ? req.ApiKey : existing.ApiKey,
             };
             _ = AiPresets.For(config.Provider); // validates provider name (AiNotConfigured -> 400)
             config.Save(ws.RootDir);
@@ -228,6 +234,70 @@ public static class SpecmanApi
             var text = await AiService.Create(ws, http).SuggestTextAsync(req.Prompt, req.SpecId, ct);
             return TypedResults.Ok(new { text });
         }).WithName("AiSuggestText");
+
+        api.MapGet("/savo/skills", async (CancellationToken ct) =>
+            TypedResults.Ok(await SavoSkillsService.ListAsync(ct)))
+            .WithName("ListSavoSkills");
+
+        api.MapPost("/ai/sculpt", async (AiSculptRequest req, WorkspaceService ws, HttpClient http, CancellationToken ct) =>
+        {
+            // Give the planner the live Savo catalogue so it can reference real skill names.
+            IReadOnlyList<string> savoSkills = Array.Empty<string>();
+            try { savoSkills = (await SavoSkillsService.ListAsync(ct)).Select(s => s.Name).ToList(); }
+            catch (Exception) { /* Savo CLI optional — sculpting still works without it */ }
+            var modules = await AiService.Create(ws, http).SculptSpecificationAsync(req.Overview, savoSkills, ct);
+            return TypedResults.Ok(new { modules });
+        }).WithName("AiSculptSpecification");
+
+        // Streaming sculpt: NDJSON progress events (planning/planned/module) then a final result/error line.
+        api.MapGet("/ai/sculpt/stream", async (string overview, WorkspaceService ws, HttpClient http, HttpContext httpContext, CancellationToken ct) =>
+        {
+            IReadOnlyList<string> savoSkills = Array.Empty<string>();
+            try { savoSkills = (await SavoSkillsService.ListAsync(ct)).Select(s => s.Name).ToList(); }
+            catch (Exception) { /* Savo CLI optional */ }
+
+            httpContext.Response.ContentType = "application/x-ndjson";
+            httpContext.Response.Headers.CacheControl = "no-cache";
+
+            var channel = Channel.CreateUnbounded<AiService.SculptProgress>();
+            List<AiService.SculptModule>? modules = null;
+            string? error = null;
+            var sculptTask = Task.Run(async () =>
+            {
+                try
+                {
+                    modules = await AiService.Create(ws, http).SculptSpecificationAsync(overview, savoSkills, ct, p => channel.Writer.TryWrite(p));
+                }
+                catch (Exception ex) { error = ex.Message; }
+                finally { channel.Writer.TryComplete(); }
+            });
+
+            await using var writer = new StreamWriter(httpContext.Response.Body);
+            // NDJSON needs compact single-line JSON (WorkspaceService.Options indents for files).
+            var compact = new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
+            try
+            {
+                await foreach (var p in channel.Reader.ReadAllAsync(ct))
+                {
+                    await writer.WriteLineAsync(JsonSerializer.Serialize(
+                        new { type = p.Stage, index = p.Index, total = p.Total, title = p.Title, failed = p.Failed, titles = p.Titles }, compact));
+                    await writer.FlushAsync(ct);
+                }
+                await sculptTask;
+                if (error is not null)
+                    await writer.WriteLineAsync(JsonSerializer.Serialize(new { type = "error", message = error }, compact));
+                else
+                    await writer.WriteLineAsync(JsonSerializer.Serialize(new { type = "result", modules }, compact));
+                await writer.FlushAsync(ct);
+            }
+            catch (OperationCanceledException) { /* client cancelled (Cancel button / tab close) */ }
+        }).WithName("AiSculptStream");
+
+        api.MapPost("/ai/improve", async (AiImproveRequest req, WorkspaceService ws, HttpClient http, CancellationToken ct) =>
+        {
+            var suggestedText = await AiService.Create(ws, http).ImproveTextAsync(req.CurrentText, req.Instruction, req.Context, ct);
+            return TypedResults.Ok(new { suggestedText });
+        }).WithName("AiImproveText");
 
         api.MapPost("/ai/explain-failures", async (WorkspaceService ws, HttpClient http, CancellationToken ct) =>
         {

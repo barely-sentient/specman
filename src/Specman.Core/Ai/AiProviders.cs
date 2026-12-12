@@ -38,6 +38,13 @@ public sealed class SystemProcessRunner : IProcessRunner
             var d = dir.Trim('"');
             var exe = Path.Combine(d, fileName + ".exe");
             if (File.Exists(exe)) return (exe, Array.Empty<string>());
+            // npm installs of opencode put only .ps1/.cmd shims in the PATH dir, but the real
+            // binary lives in node_modules — prefer it (no PowerShell argument mangling).
+            if (fileName == "opencode")
+            {
+                var real = Path.Combine(d, "node_modules", "opencode-ai", "bin", "opencode.exe");
+                if (File.Exists(real)) return (real, Array.Empty<string>());
+            }
             var ps1 = Path.Combine(d, fileName + ".ps1");
             if (File.Exists(ps1)) return ("powershell", new[] { "-NoProfile", "-NonInteractive", "-File", ps1 });
             var cmd = Path.Combine(d, fileName + ".cmd");
@@ -83,7 +90,12 @@ public sealed class SystemProcessRunner : IProcessRunner
             var stdout = await outTask;
             var stderr = await errTask;
             if (proc.ExitCode != 0)
-                throw new AiProviderException($"'{fileName}' exited {proc.ExitCode}: {(stderr.Length > 500 ? stderr[^500..] : stderr)}");
+            {
+                // opencode reports API errors as JSON events on stdout, not stderr — include both.
+                var combined = (stdout + "\n" + stderr).Trim();
+                var tail = combined.Length > 800 ? combined[^800..] : combined;
+                throw new AiProviderException($"'{fileName}' exited {proc.ExitCode}: {tail}");
+            }
             return stdout;
         }
     }
@@ -230,7 +242,13 @@ internal static class AiHttp
             req.Content = new StringContent(JsonSerializer.Serialize(body), Encoding.UTF8, "application/json");
 
         HttpResponseMessage res;
-        try { res = await client.SendAsync(req, ct); }
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeout.CancelAfter(TimeSpan.FromSeconds(150));
+        try { res = await client.SendAsync(req, timeout.Token); }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            throw new AiProviderException($"Timed out after 150s calling {url}. Check the provider address (baseUrl) and that the service is running.");
+        }
         catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
         {
             throw new AiProviderException($"Could not reach AI provider at {url}: {ex.Message}");
@@ -239,10 +257,29 @@ internal static class AiHttp
         {
             var text = await res.Content.ReadAsStringAsync(ct);
             if (!res.IsSuccessStatusCode)
-                throw new AiProviderException($"AI provider returned {(int)res.StatusCode} {res.ReasonPhrase}: {(text.Length > 400 ? text[..400] : text)}");
+            {
+                var serverMessage = ExtractServerMessage(text) ?? (text.Length > 300 ? text[..300] : text);
+                var hint = text.Contains("FreeUsageLimitError", StringComparison.OrdinalIgnoreCase)
+                    ? " (Free direct-API quota exhausted for this account. Use a paid/Go model such as kimi-k3 on OpenCode Go, wait for the reset, or use the OpenCode CLI provider inside the app.)"
+                    : "";
+                throw new AiProviderException($"AI provider returned {(int)res.StatusCode} {res.ReasonPhrase}: {serverMessage}{hint}");
+            }
             try { return JsonSerializer.Deserialize<JsonElement>(text); }
             catch (JsonException) { throw new AiProviderException($"AI provider returned a non-JSON response from {url}."); }
         }
+    }
+
+    /// <summary>Pull a human-readable message out of common provider error JSON shapes.</summary>
+    public static string? ExtractServerMessage(string body)
+    {
+        try
+        {
+            var el = JsonSerializer.Deserialize<JsonElement>(body);
+            return GetString(el, "error", "message")
+                ?? GetString(el, "error", "data", "message")
+                ?? GetString(el, "message");
+        }
+        catch (JsonException) { return null; }
     }
 
     public static string? GetString(JsonElement el, params string[] path)
@@ -319,11 +356,28 @@ public sealed class OpenAiCompatibleProvider : IAiProvider
 
     public OpenAiCompatibleProvider(HttpClient http, string baseUrl, string? model, string? apiKey, string? modelsUrl, bool goFamily, string name)
     {
-        _http = http; _baseUrl = baseUrl.TrimEnd('/'); _model = model; _apiKey = apiKey;
+        _http = http; _baseUrl = baseUrl.TrimEnd('/'); _model = NormalizeModel(model); _apiKey = apiKey;
         _modelsUrl = modelsUrl; _goFamily = goFamily; _name = name;
     }
 
     public string Name => _name;
+
+    // Common mistypes + OpenCode CLI-style "opencode/<model>" prefixes that direct APIs reject.
+    private static readonly Dictionary<string, string> ModelAliases = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["muse-ember-11-free"] = "muse-ember-1.1-free",
+        ["muse-ember-1-1-free"] = "muse-ember-1.1-free",
+        ["muse-ember-10-free"] = "muse-ember-1.0-free",
+    };
+
+    public static string? NormalizeModel(string? model)
+    {
+        if (string.IsNullOrWhiteSpace(model)) return model;
+        var m = model.Trim();
+        foreach (var prefix in new[] { "opencode-go/", "opencode/" })
+            if (m.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) m = m[prefix.Length..];
+        return ModelAliases.TryGetValue(m, out var alias) ? alias : m;
+    }
 
     public async Task<string> ChatAsync(IReadOnlyList<AiChatMessage> messages, CancellationToken ct = default)
     {
@@ -336,9 +390,21 @@ public sealed class OpenAiCompatibleProvider : IAiProvider
             temperature = 0.2,
             messages = messages.Select(m => new { role = m.Role, content = m.Content }).ToArray(),
         };
-        var res = await AiHttp.SendJsonAsync(_http, HttpMethod.Post, $"{_baseUrl}/chat/completions", body, _apiKey, _goFamily, ct);
-        var content = AiHttp.GetString(res, "choices", "") ?? ExtractContent(res);
-        return content ?? throw new AiProviderException("Provider response had no choices[0].message.content.");
+        try
+        {
+            var res = await AiHttp.SendJsonAsync(_http, HttpMethod.Post, $"{_baseUrl}/chat/completions", body, _apiKey, _goFamily, ct);
+            return ExtractContent(res) ?? throw new AiProviderException("Provider response had no choices[0].message.content.");
+        }
+        catch (AiProviderException ex) when (_baseUrl.Contains("/inference/go/", StringComparison.OrdinalIgnoreCase)
+                                            && ex.Message.Contains("isn't included in OpenCode Go", StringComparison.OrdinalIgnoreCase))
+        {
+            // Zen-only models (e.g. muse-ember-1.1-free) aren't in the Go catalogue:
+            // retry once against the Zen/Console endpoint with the same key.
+            var zenBase = _baseUrl.Replace("/inference/go/openai/v1", "/inference/openai/v1", StringComparison.OrdinalIgnoreCase);
+            if (zenBase == _baseUrl) throw;
+            var res = await AiHttp.SendJsonAsync(_http, HttpMethod.Post, $"{zenBase}/chat/completions", body, _apiKey, _goFamily, ct);
+            return ExtractContent(res) ?? throw new AiProviderException("Provider response had no choices[0].message.content.");
+        }
     }
 
     private static string? ExtractContent(JsonElement res)
@@ -381,14 +447,65 @@ public sealed class OpenCodeCliProvider : IAiProvider
     private static readonly Regex ModelPattern = new("^[A-Za-z0-9][A-Za-z0-9._:/-]*$", RegexOptions.Compiled);
     private readonly IProcessRunner _runner;
     private readonly string? _model;
-    private readonly string _workingDirectory;
-
     public OpenCodeCliProvider(IProcessRunner runner, string? model, string workingDirectory)
     {
-        _runner = runner; _model = model; _workingDirectory = workingDirectory;
+        // workingDirectory is accepted for compatibility but intentionally not used for runs:
+        // ChatAsync/ListModelsAsync execute in a clean temp dir (see CleanWorkingDirectory).
+        _ = workingDirectory;
+        _runner = runner; _model = model;
     }
 
     public string Name => "opencode-cli";
+
+    /// <summary>Choose a model that works out of the box: prefer free OpenCode models over the
+    /// user's configured default (which may point at a dead local provider, e.g. Ollama not running).</summary>
+    public static string? PickModel(IReadOnlyList<string> models) =>
+        OrderedCandidates(models).FirstOrDefault();
+
+    /// <summary>Models to try in order: big-pickle, then free models, then other opencode models.</summary>
+    public static IReadOnlyList<string> OrderedCandidates(IReadOnlyList<string> models)
+    {
+        var ordered = new List<string>();
+        void Add(string? m) { if (!string.IsNullOrWhiteSpace(m) && !ordered.Contains(m)) ordered.Add(m); }
+        Add(models.FirstOrDefault(m => m == "opencode/big-pickle"));
+        foreach (var m in models.Where(m => m.Contains("-free", StringComparison.OrdinalIgnoreCase))) Add(m);
+        foreach (var m in models.Where(m => m.StartsWith("opencode/", StringComparison.OrdinalIgnoreCase))) Add(m);
+        return ordered;
+    }
+
+    /// <summary>Extract OpenCode's own error message from its JSON event stream, if present.</summary>
+    public static string? ExtractErrorDetail(string text)
+    {
+        foreach (var line in text.Split('\n', StringSplitOptions.RemoveEmptyEntries))
+        {
+            var brace = line.IndexOf('{');
+            if (brace < 0) continue;
+            var trimmed = line[brace..].Trim();
+            try
+            {
+                var el = JsonSerializer.Deserialize<JsonElement>(trimmed);
+                if (AiHttp.GetString(el, "type") == "error")
+                {
+                    var msg = AiHttp.GetString(el, "error", "data", "message")
+                        ?? AiHttp.GetString(el, "error", "message");
+                    if (!string.IsNullOrWhiteSpace(msg)) return msg;
+                }
+            }
+            catch (JsonException) { }
+        }
+        return null;
+    }
+
+    private string? _resolvedModel;
+
+    private static string CleanWorkingDirectory()
+    {
+        // Run in an empty temp dir: no project opencode.json / MCP servers / plugins to stall or interfere.
+        // Our prompt is fully self-contained, and global auth (~/.config/opencode) still applies.
+        var dir = Path.Combine(Path.GetTempPath(), "specman-ai");
+        Directory.CreateDirectory(dir);
+        return dir;
+    }
 
     public async Task<string> ChatAsync(IReadOnlyList<AiChatMessage> messages, CancellationToken ct = default)
     {
@@ -404,27 +521,75 @@ public sealed class OpenCodeCliProvider : IAiProvider
         }
         prompt.AppendLine("\nReply directly to the last user request. Do not modify any files; this is a read-only question.");
 
-        var args = new List<string> { "run", "--format", "json", "--pure" };
-        if (!string.IsNullOrWhiteSpace(_model)) { args.Add("--model"); args.Add(_model); }
-        args.Add(prompt.ToString().Trim());
-
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        timeout.CancelAfter(TimeSpan.FromSeconds(120));
-        var stdout = await _runner.RunAsync("opencode", args, _workingDirectory, timeout.Token);
-        return ParseTextEvents(stdout);
+        timeout.CancelAfter(TimeSpan.FromSeconds(45));
+
+        // Never inherit the user's default model blindly: it may point at a dead local
+        // provider (e.g. Ollama not running) and retry forever. Auto-pick a free model.
+        var candidates = new List<string>();
+        if (!string.IsNullOrWhiteSpace(_model)) candidates.Add(_model);
+        else if (_resolvedModel is not null) candidates.Add(_resolvedModel);
+        else
+        {
+            var models = await ListModelsAsync(timeout.Token);
+            candidates.AddRange(OrderedCandidates(models).Take(3));
+            if (candidates.Count == 0)
+                throw new AiNotConfiguredException("`opencode models` returned no models. Is OpenCode installed? Run `opencode models` in a terminal to check.");
+        }
+
+        AiProviderException? lastError = null;
+        foreach (var model in candidates)
+        {
+            if (!ModelPattern.IsMatch(model))
+                throw new AiNotConfiguredException($"OpenCode returned an unusable model name '{model}'.");
+            var args = new List<string> { "run", "--format", "json", "--pure", "--model", model };
+            args.Add(prompt.ToString().Trim());
+            try
+            {
+                var stdout = await _runner.RunAsync("opencode", args, CleanWorkingDirectory(), timeout.Token);
+                _resolvedModel = model;
+                return ParseTextEvents(stdout);
+            }
+            catch (AiProviderException ex)
+            {
+                var detail = ExtractErrorDetail(ex.Message) ?? ex.Message;
+                lastError = new AiProviderException(detail);
+            }
+        }
+
+        var message = lastError?.Message ?? "All candidate models failed.";
+        if (message.Contains("timed out", StringComparison.OrdinalIgnoreCase))
+        {
+            message += " (The OpenCode shared server may be busy with another session. For instant responses, switch AI settings to OpenCode Zen/Go with your API key instead of the CLI provider.)";
+        }
+        else if (message.Contains("can't call models", StringComparison.OrdinalIgnoreCase) ||
+                 message.Contains("403", StringComparison.OrdinalIgnoreCase) ||
+                 message.Contains("Invalid credential", StringComparison.OrdinalIgnoreCase) ||
+                 message.Contains("Unexpected server error", StringComparison.OrdinalIgnoreCase))
+        {
+            message += " (Your stored OpenCode credential was rejected. Either remove it with `opencode auth logout` to use the free models, " +
+                       "sign in again with Connect OpenCode, or switch AI settings to OpenCode Zen/Go and paste your API key there.)";
+        }
+        throw new AiProviderException(message);
     }
 
-    public Task<IReadOnlyList<string>> ListModelsAsync(CancellationToken ct = default) =>
-        // Model listing via CLI: `opencode models` prints provider/model lines; best effort.
-        _runner.RunAsync("opencode", new[] { "models" }, _workingDirectory, ct)
-            .ContinueWith(t =>
-            {
-                if (t.IsFaulted) return (IReadOnlyList<string>)Array.Empty<string>();
-                return (IReadOnlyList<string>)t.Result
-                    .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-                    .Where(l => l.Contains('/'))
-                    .ToArray();
-            }, ct);
+    public async Task<IReadOnlyList<string>> ListModelsAsync(CancellationToken ct = default)
+    {
+        try
+        {
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeout.CancelAfter(TimeSpan.FromSeconds(30));
+            var output = await _runner.RunAsync("opencode", new[] { "models" }, CleanWorkingDirectory(), timeout.Token);
+            return output
+                .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                .Where(l => l.Contains('/'))
+                .ToArray();
+        }
+        catch (Exception)
+        {
+            return Array.Empty<string>();
+        }
+    }
 
     /// <summary>Extract assistant text from `opencode run --format json` event lines (tolerant of shape drift).</summary>
     public static string ParseTextEvents(string stdout)

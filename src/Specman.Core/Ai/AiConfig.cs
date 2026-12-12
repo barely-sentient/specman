@@ -15,6 +15,12 @@ public sealed class AiConfig
     public string? Model { get; set; }
     public string? BaseUrl { get; set; }
     public string? ApiKeyEnv { get; set; }
+    /// <summary>
+    /// Optional API key stored directly in ai.json (convenient, but this file can be committed —
+    /// prefer an environment variable; if you use this, gitignore .specman/ai.json).
+    /// Precedence: SPECMAN_AI_API_KEY env &gt; this value &gt; env var named by ApiKeyEnv/preset.
+    /// </summary>
+    public string? ApiKey { get; set; }
 
     public static AiConfig Load(string rootDir)
     {
@@ -51,11 +57,12 @@ public sealed class AiConfig
         File.Move(tmp, path, overwrite: true);
     }
 
-    /// <summary>Resolve the API key: direct env override first, then the configured/preset env var name.</summary>
+    /// <summary>Resolve the API key: SPECMAN_AI_API_KEY env, then ai.json apiKey, then the configured/preset env var name.</summary>
     public string? ResolveApiKey()
     {
         var direct = Environment.GetEnvironmentVariable("SPECMAN_AI_API_KEY");
         if (!string.IsNullOrWhiteSpace(direct)) return direct;
+        if (!string.IsNullOrWhiteSpace(ApiKey)) return ApiKey;
         var envName = ApiKeyEnv ?? AiPresets.For(Provider).DefaultApiKeyEnv;
         if (string.IsNullOrWhiteSpace(envName)) return null;
         var value = Environment.GetEnvironmentVariable(envName);

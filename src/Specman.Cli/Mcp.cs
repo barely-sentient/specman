@@ -131,6 +131,10 @@ public sealed class McpHandler
                 """{"type":"object","properties":{"states":{"type":"array","items":{"type":"string"}}}}"""),
             Tool("get_requirement_status", "Verification detail for one requirement: state, criteria states, associated tests and latest outcomes.",
                 """{"type":"object","properties":{"requirementId":{"type":"string"},"specId":{"type":"string"}},"required":["requirementId"]}"""),
+            Tool("next_task", "The single most useful next task from live verification state (priority: failed, blocked, not covered, not run, manual, empty project rules), plus the full ordered option list. Use this to decide what to tackle first — then confirm the choice with the user when options are genuine alternatives.",
+                """{"type":"object","properties":{}}"""),
+            Tool("verify_target", "Completion gate: optionally run tests, then check whether one target (requirement or criterion ID) is Passed in the latest run with no regressions. passed=true only when both hold.",
+                """{"type":"object","properties":{"targetId":{"type":"string"},"run":{"type":"boolean"}},"required":["targetId"]}"""),
             Tool("run_tests", "Discover and execute .NET test projects, record the run, and return results plus any regressions.",
                 """{"type":"object","properties":{}}"""),
             Tool("get_run", "Get one recorded test run by id (results, failures, project status, spec revisions).",
@@ -199,74 +203,51 @@ public sealed class McpHandler
 
             case "set_project_rules":
             {
-                var spec = Load(Req("specId"));
                 List<string>? ArrOf(string field) => args[field] is JsonArray a
                     ? a.Select(i => i?.GetValue<string>() ?? "").Where(s => !string.IsNullOrWhiteSpace(s)).Select(s => s.Trim()).ToList()
                     : null;
-                if (ArrOf("runtimes") is { } rt) spec.ProjectRules.Runtimes = rt;
-                if (ArrOf("libraries") is { } lib) spec.ProjectRules.Libraries = lib;
-                if (ArrOf("tools") is { } tools) spec.ProjectRules.Tools = tools;
-                if (ArrOf("skills") is { } skills) spec.ProjectRules.Skills = skills;
-                if (Opt("notes") is { } notes) spec.ProjectRules.Notes = notes;
-                return _ws.SaveSpec(spec);
+                return Amendments.SetProjectRules(_ws, Req("specId"), ArrOf("runtimes"), ArrOf("libraries"),
+                    ArrOf("tools"), ArrOf("skills"), Opt("notes"));
             }
 
             case "add_group":
-            {
-                var spec = Load(Req("specId"));
-                var group = new GroupNode { Id = WorkspaceService.NewGroupId(), Title = Req("title"), Description = Opt("description") ?? "" };
-                var parentId = Opt("parentGroupId");
-                if (parentId is null) spec.Nodes.Add(group);
-                else
-                {
-                    var parent = FindGroup(spec, parentId) ?? throw new SpecNotFoundException(parentId);
-                    parent.Children.Add(group);
-                }
-                return _ws.SaveSpec(spec);
-            }
+                return Amendments.AddGroup(_ws, Req("specId"), Req("title"), Opt("description"), Opt("parentGroupId")).Saved;
 
             case "add_requirement":
             {
-                var spec = Load(Req("specId"));
-                var req = new RequirementNode
-                {
-                    Id = IdGenerator.NextRequirementId(spec.Id, new[] { spec }),
-                    Title = Req("title"),
-                    Description = Opt("description") ?? "",
-                };
-                if (args["criteria"] is JsonArray arr)
-                    foreach (var item in arr)
-                    {
-                        var text = item?.GetValue<string>()?.Trim();
-                        if (!string.IsNullOrWhiteSpace(text))
-                            req.AcceptanceCriteria.Add(new AcceptanceCriterion { Id = IdGenerator.NextCriterionId(req), Description = text });
-                    }
-                var groupId = Opt("groupId");
-                if (groupId is null) spec.Nodes.Add(req);
-                else (FindGroup(spec, groupId) ?? throw new SpecNotFoundException(groupId)).Children.Add(req);
-                _ws.SaveSpec(spec);
-                return new { id = req.Id, specId = spec.Id, title = req.Title, criteria = req.AcceptanceCriteria.Select(c => c.Id).ToList() };
+                var criteria = args["criteria"] is JsonArray arr
+                    ? arr.Select(i => i?.GetValue<string>() ?? "").ToList()
+                    : new List<string>();
+                var (saved, reqId, criterionIds) = Amendments.AddRequirement(_ws, Req("specId"), Req("title"),
+                    Opt("groupId"), Opt("description"), criteria);
+                return new { id = reqId, specId = saved.Id, title = Req("title"), criteria = criterionIds };
             }
 
             case "add_criterion":
-                return AddCriteria(Req("specId"), Req("requirementId"), new[] { Req("description") });
+            {
+                var (_, added) = Amendments.AddCriteria(_ws, Req("specId"), Req("requirementId"), new[] { Req("description") });
+                return new { requirementId = Req("requirementId"), addedCriteria = added };
+            }
 
             case "add_criteria":
             {
                 var descriptions = args["descriptions"] is JsonArray arr
                     ? arr.Select(i => i?.GetValue<string>() ?? "").Where(s => !string.IsNullOrWhiteSpace(s)).ToList()
                     : new List<string>();
-                if (descriptions.Count == 0) throw new ArgumentException("'descriptions' must contain at least one non-empty bullet.");
-                return AddCriteria(Req("specId"), Req("requirementId"), descriptions);
+                var (_, added) = Amendments.AddCriteria(_ws, Req("specId"), Req("requirementId"), descriptions);
+                return new { requirementId = Req("requirementId"), addedCriteria = added };
             }
 
             case "update_requirement":
+                return Amendments.UpdateRequirement(_ws, Req("specId"), Req("requirementId"), Opt("title"), Opt("description"));
+
+            case "next_task":
+                return NextTaskService.Compute(_ws);
+
+            case "verify_target":
             {
-                var spec = Load(Req("specId"));
-                var req = FindReq(spec, Req("requirementId"));
-                if (Opt("title") is { } t) req.Title = t;
-                if (Opt("description") is { } d) req.Description = d;
-                return _ws.SaveSpec(spec);
+                var run = args["run"] is null || args["run"]!.GetValue<bool>();
+                return await VerifyService.VerifyAsync(_ws, Req("targetId"), run, ct);
             }
 
             case "get_report":

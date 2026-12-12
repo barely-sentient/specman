@@ -300,6 +300,163 @@ public sealed class AiService
         return raw.Trim();
     }
 
+    /// <summary>
+    /// Rewrite one piece of text (a title, description, note, checklist item…) per a user
+    /// instruction. Returns only the revised text — the caller presents a diff and applies
+    /// it explicitly, so the AI never silently overwrites the user's words.
+    /// </summary>
+    public async Task<string> ImproveTextAsync(string currentText, string? instruction, string? context = null, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(currentText))
+            throw new AiNotConfiguredException("There is no text to improve yet. Type something first, then ask AI to improve it.");
+        var how = string.IsNullOrWhiteSpace(instruction)
+            ? "Improve clarity and precision while preserving the meaning. Keep it the same length roughly."
+            : instruction.Trim();
+        var prompt =
+            $"Rewrite the following text according to this instruction: {how}\n\n" +
+            (string.IsNullOrWhiteSpace(context) ? "" : $"Context: {context}\n\n") +
+            $"Text:\n{currentText}\n\n" +
+            "Reply with ONLY the revised text. No preamble, no quotes, no markdown fences, no explanations.";
+        var raw = await ChatRawAsync(prompt, ct);
+        var cleaned = JsonExtraction.ExtractCodeBlock(raw) ?? raw.Trim().Trim('"');
+        return cleaned.Trim();
+    }
+
+    // ---- sculpting a fresh specification from a plain-language overview ----
+
+    public sealed record SculptGroup(string Title, string Description, List<DraftRequirement> Requirements);
+    public sealed record SculptModule(string Title, string Description, List<SculptGroup> Groups);
+
+    /// <summary>
+    /// Turn a high-level overview ("a TypeScript compiler…") into an editable specification
+    /// skeleton with a planner + parallel per-module agents:
+    /// stage 1 plans the modules (one fast call, aware of available Savo skills);
+    /// stage 2 runs one focused agent per module in parallel (bounded concurrency),
+    /// each returning only its groups/requirements — small outputs, so no single
+    /// generation ever has to produce the whole spec in one go.
+    /// Returns a draft only — the caller edits the suggestion, then applies it.
+    /// </summary>
+    /// <summary>Progress event emitted while sculpting: planning → planned (with titles) → per-module done/failed.</summary>
+    public sealed record SculptProgress(string Stage, int? Index, int? Total, string? Title, bool Failed = false, IReadOnlyList<string>? Titles = null);
+
+    public async Task<List<SculptModule>> SculptSpecificationAsync(string overview, IReadOnlyList<string>? savoSkills = null, CancellationToken ct = default, Action<SculptProgress>? onProgress = null)
+    {
+        if (string.IsNullOrWhiteSpace(overview))
+            throw new AiNotConfiguredException("Describe the project first — one or two sentences is enough.");
+        onProgress?.Invoke(new SculptProgress("planning", null, null, null));
+
+        // ---- stage 1: planner ----
+        var skillsLine = savoSkills is { Count: > 0 }
+            ? $"Savo skills available to this project (reference the relevant ones by name in module descriptions where they fit): {string.Join(", ", savoSkills)}.\n"
+            : "";
+        var planPrompt =
+            $"You are the planning agent for a new software specification — a clean-architecture purist about separation of responsibilities.\nProject overview: \"{overview.Trim()}\"\n{skillsLine}\n" +
+            "Think in levels: MODULES are the main parts of the project (e.g. Tokeniser, Parser, UI). " +
+            "Plan at most 3 modules. Each module must own ONE clear capability, named for what it does " +
+            "(never a layer or dumping ground like Utils, Helpers, Models, Data, Common). Modules must not overlap: " +
+            "if two modules would touch the same concern, merge them or draw the boundary explicitly. " +
+            "Each module description: one sentence for what it owns, one sentence for what it deliberately does NOT own (and where that lives instead). " +
+            "Order modules by dependency flow (foundations first). Cross-cutting concerns get their own module only if substantial. " +
+            "Do not write requirements yet — a specialist agent per module does that next.\n\n" +
+            "Return ONLY JSON: {\"modules\":[{\"title\":\"...\",\"description\":\"...\"}]}";
+        var planRaw = await ChatRawAsync(planPrompt, ct);
+        var plan = ParseSculptPlan(planRaw);
+        if (plan.Count == 0)
+            throw new AiProviderException("AI planner returned no modules. Raw response: " + Truncate(planRaw));
+        onProgress?.Invoke(new SculptProgress("planned", null, plan.Count, null, false, plan.Select(m => m.Title).ToList()));
+
+        // ---- stage 2: one specialist agent per module, in parallel (bounded) ----
+        var allTitles = string.Join(", ", plan.Select(m => m.Title));
+        using var gate = new SemaphoreSlim(3, 3);
+        var tasks = plan.Select(async (module, index) =>
+        {
+            await gate.WaitAsync(ct);
+            var failed = false;
+            try
+            {
+                var prompt =
+                    $"You are the specialist agent for ONE module of a specification — a clean freak about cohesion: every group and requirement you write must belong to this module's single responsibility and nothing else.\n" +
+                    $"Project overview: \"{overview.Trim()}\"\n" +
+                    $"Your module: \"{module.Title}\" — {module.Description}\n" +
+                    $"Other modules in this project: {allTitles}\n\n" +
+                    "Inside this module, propose 1-2 GROUPS, each one cohesive sub-responsibility (a group can hold implementation notes and known issues). " +
+                    "Each group gets 1-3 REQUIREMENTS (things the software must do), each atomic — ONE behaviour — with 2-3 testable acceptance criteria, each criterion a single observable outcome. " +
+                    "Descriptions: one short sentence each. Stay strictly inside your module: anything belonging to another module is referenced by name, never duplicated or absorbed here. " +
+                    "No god-requirements that straddle two modules; no criteria that mix behaviours.\n\n" +
+                    "Return ONLY JSON: {\"groups\":[{\"title\":\"...\",\"description\":\"...\",\"requirements\":[{\"title\":\"...\",\"description\":\"...\",\"criteria\":[\"...\",\"...\"]}]}]}";
+                var raw = await ChatRawAsync(prompt, ct);
+                return new SculptModule(module.Title, module.Description, ParseSculptGroups(raw));
+            }
+            catch (Exception) when (!ct.IsCancellationRequested)
+            {
+                // One module failing must not sink the whole sculpt: return it empty for the user to fill in.
+                failed = true;
+                return new SculptModule(module.Title, module.Description, new List<SculptGroup>());
+            }
+            finally
+            {
+                onProgress?.Invoke(new SculptProgress("module", index + 1, plan.Count, module.Title, failed));
+                gate.Release();
+            }
+        }).ToList();
+
+        return (await Task.WhenAll(tasks)).Where(m => !string.IsNullOrWhiteSpace(m.Title)).ToList();
+    }
+
+    private static List<(string Title, string Description)> ParseSculptPlan(string raw)
+    {
+        var result = new List<(string, string)>();
+        var json = JsonExtraction.ExtractObject(raw);
+        if (json is null) return result;
+        try
+        {
+            using var doc = JsonDocument.Parse(json);
+            if (!doc.RootElement.TryGetProperty("modules", out var mods)) return result;
+            foreach (var m in mods.EnumerateArray())
+            {
+                var title = Str(m, "title");
+                if (!string.IsNullOrWhiteSpace(title)) result.Add((title, Str(m, "description")));
+            }
+        }
+        catch (JsonException) { }
+        return result;
+    }
+
+    private static List<SculptGroup> ParseSculptGroups(string raw)
+    {
+        var result = new List<SculptGroup>();
+        var json = JsonExtraction.ExtractObject(raw);
+        if (json is null) return result;
+        try
+        {
+            using var doc = JsonDocument.Parse(json);
+            if (!doc.RootElement.TryGetProperty("groups", out var gs)) return result;
+            foreach (var g in gs.EnumerateArray())
+            {
+                var reqs = new List<DraftRequirement>();
+                if (g.TryGetProperty("requirements", out var rs))
+                    foreach (var r in rs.EnumerateArray())
+                        reqs.Add(new DraftRequirement
+                        {
+                            Title = Str(r, "title"),
+                            Description = Str(r, "description"),
+                            Criteria = StrList(r, "criteria"),
+                        });
+                result.Add(new SculptGroup(Str(g, "title"), Str(g, "description"), reqs));
+            }
+        }
+        catch (JsonException) { }
+        return result.Where(g => !string.IsNullOrWhiteSpace(g.Title)).ToList();
+    }
+
+    private static string Str(JsonElement el, string prop) =>
+        el.TryGetProperty(prop, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString()!.Trim() : "";
+
+    private static List<string> StrList(JsonElement el, string prop) =>
+        el.TryGetProperty(prop, out var a) && a.ValueKind == JsonValueKind.Array
+            ? a.EnumerateArray().Select(e => e.ValueKind == JsonValueKind.String ? e.GetString()!.Trim() : "").Where(s => s.Length > 0).ToList()
+            : new List<string>();
+
     /// <summary>AI-generated test code when a provider is configured; deterministic template stubs otherwise.</summary>
     public async Task<TestSuggestion> SuggestTestsAsync(string specId, string requirementId, CancellationToken ct = default)
     {
