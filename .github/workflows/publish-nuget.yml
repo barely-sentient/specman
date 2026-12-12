@@ -73,6 +73,15 @@ jobs:
           name: nuget-packages
           path: pkg/*.nupkg
 
+      - name: Publish single-file exe (win-x64, assets embedded)
+        run: dotnet publish src/Specman.Cli/Specman.Cli.csproj -c Release -p:PublishProfile=single-exe -p:Version=${{ steps.version.outputs.version }} -o single-exe --nologo
+
+      - name: Upload single-file exe
+        uses: actions/upload-artifact@v4
+        with:
+          name: specman-win-x64-exe
+          path: single-exe/specman.exe
+
       - name: Push to NuGet.org
         if: github.ref_type == 'tag' || inputs.publish
         shell: bash

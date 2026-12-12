@@ -3,6 +3,7 @@ using System.Net;
 using System.Reflection;
 using System.Net.Sockets;
 using System.Text.Json;
+using Microsoft.Extensions.FileProviders;
 using Specman.Core;
 
 namespace Specman.Cli;
@@ -151,11 +152,28 @@ public sealed class Program
             builder.WebHost.UseUrls("http://127.0.0.1:0"); // tests / factory override transport anyway
     }
 
+    /// <summary>
+    /// Web root = physical wwwroot when present (dev / dotnet-tool layout), backed by the
+    /// wwwroot embedded in this assembly — which is what makes PublishSingleFile a single .exe
+    /// with the editor packed inside instead of loose files next to it.
+    /// </summary>
+    private static IFileProvider BuildWebRootProvider(IWebHostEnvironment env)
+    {
+        var providers = new List<IFileProvider>();
+        var webRoot = env.WebRootPath ?? Path.Combine(env.ContentRootPath, "wwwroot");
+        if (Directory.Exists(webRoot))
+            providers.Add(new PhysicalFileProvider(webRoot));
+        providers.Add(new EmbeddedFileProvider(typeof(Program).Assembly, "Specman.Cli.wwwroot"));
+        return providers.Count == 1 ? providers[0] : new CompositeFileProvider(providers);
+    }
+
     private static void MapApp(WebApplication app)
     {
+        var webRootProvider = BuildWebRootProvider(app.Environment);
         app.UseExceptionHandler(); // first: sanitised ProblemDetails for everything below
         app.UseStaticFiles(new StaticFileOptions
         {
+            FileProvider = webRootProvider,
             OnPrepareResponse = ctx =>
             {
                 if (ctx.File.Name == "index.html")
@@ -171,13 +189,13 @@ public sealed class Program
                 await Results.Problem(statusCode: 404, title: "Not found", detail: "Unknown API route.", type: "urn:specman:not-found").ExecuteAsync(context);
                 return;
             }
-            var webRoot = app.Environment.WebRootPath ?? Path.Combine(app.Environment.ContentRootPath, "wwwroot");
-            var index = Path.Combine(webRoot, "index.html");
-            if (File.Exists(index))
+            var index = webRootProvider.GetFileInfo("index.html");
+            if (index.Exists)
             {
                 context.Response.ContentType = "text/html; charset=utf-8";
                 context.Response.Headers.CacheControl = "no-cache";
-                await context.Response.SendFileAsync(index);
+                await using var stream = index.CreateReadStream();
+                await stream.CopyToAsync(context.Response.Body, context.RequestAborted);
             }
             else
             {

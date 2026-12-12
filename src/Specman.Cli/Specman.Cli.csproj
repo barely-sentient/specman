@@ -5,6 +5,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <RootNamespace>Specman.Cli</RootNamespace>
+    <AssemblyName>specman</AssemblyName>
     <PackAsTool>true</PackAsTool>
     <IsPackable>true</IsPackable>
     <ToolCommandName>specman</ToolCommandName>
@@ -22,10 +23,13 @@
   <ItemGroup>
     <Content Include="wwwroot\**\*">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
-      <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+      <!-- Single-file publishes serve wwwroot from embedded resources; don't scatter loose files -->
+      <CopyToPublishDirectory Condition="'$(PublishSingleFile)' != 'true'">PreserveNewest</CopyToPublishDirectory>
       <Pack>true</Pack>
       <PackagePath>tools\net10.0\any\wwwroot</PackagePath>
     </Content>
+    <!-- Also embed wwwroot into the assembly so a PublishSingleFile build is truly one .exe -->
+    <EmbeddedResource Include="wwwroot\**\*" />
   </ItemGroup>
   <!-- Optional: build the React frontend (requires Node) with -p:BuildFrontend=true -->
   <Target Name="BuildFrontend" BeforeTargets="BeforeBuild" Condition="'$(BuildFrontend)' == 'true'">

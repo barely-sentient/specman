@@ -22,6 +22,18 @@ specman
 
 That's it. One command, and the editor is running locally.
 
+### Prefer a single file? One `specman.exe`, nothing else to install
+
+Specman also publishes as a **single self-contained executable** — the editor's web assets are embedded in the binary, and no .NET runtime install is required:
+
+```bash
+# from this repo (Windows x64 single exe; add -r linux-x64 / osx-arm64 for other OSes)
+dotnet publish src/Specman.Cli -c Release -p:PublishProfile=single-exe -o ./single-exe
+./single-exe/specman.exe        # copy this one file anywhere and run it
+```
+
+The tagged CI workflow builds it too and attaches it as the `specman-win-x64-exe` artifact. Same commands, same editor, MCP included — one file.
+
 ---
 
 ## The core idea
