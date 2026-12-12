@@ -88,14 +88,14 @@ jobs:
       # this repo + workflow file, and the NUGET_USER secret (nuget.org username). No stored API key.
       - name: NuGet login (Trusted Publishing)
         if: github.ref_type == 'tag' || inputs.publish
-        id: nuget-login
-        uses: NuGet/login-action@v2
+        id: login
+        uses: NuGet/login@v1
         with:
-          nuget-org-user: ${{ secrets.NUGET_USER }}
+          user: ${{ secrets.NUGET_USER }}
 
       - name: Push to NuGet.org
         if: github.ref_type == 'tag' || inputs.publish
         env:
-          NUGET_API_KEY: ${{ steps.nuget-login.outputs.nuget-api-key }}
+          NUGET_API_KEY: ${{ steps.login.outputs.NUGET_API_KEY }}
         shell: bash
         run: dotnet nuget push pkg/*.nupkg --api-key "$NUGET_API_KEY" --source https://api.nuget.org/v3/index.json --skip-duplicate --non-interactive
