@@ -7,7 +7,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
-const outdir = join(here, "..", "src", "Specify.Cli", "wwwroot");
+const outdir = join(here, "..", "src", "Specman.Cli", "wwwroot");
 const assetsDir = join(outdir, "assets");
 
 rmSync(assetsDir, { recursive: true, force: true });

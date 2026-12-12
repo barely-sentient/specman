@@ -1,7 +1,7 @@
-using Specify.Core;
+using Specman.Core;
 using Xunit;
 
-namespace Specify.Tests;
+namespace Specman.Tests;
 
 public class DiscoveryAndRunnerTests
 {
@@ -16,7 +16,7 @@ public class DiscoveryAndRunnerTests
             </Project>
             """);
         File.WriteAllText(Path.Combine(dir, "RegistrationTests.cs"), """
-            using Specify.Testing;
+            using Specman.Testing;
 
             namespace Sample.Tests;
 

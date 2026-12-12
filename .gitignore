@@ -5,6 +5,6 @@ obj/
 TestResults/
 frontend/node_modules/
 .savo/
-.specification/
+.specman/
 *.user
 .idea

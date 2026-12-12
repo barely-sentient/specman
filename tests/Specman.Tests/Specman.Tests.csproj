@@ -14,8 +14,8 @@
     <PackageReference Include="xunit.runner.visualstudio" Version="2.8.2" />
   </ItemGroup>
   <ItemGroup>
-    <ProjectReference Include="..\..\src\Specify.Core\Specify.Core.csproj" />
-    <ProjectReference Include="..\..\src\Specify.Testing\Specify.Testing.csproj" />
-    <ProjectReference Include="..\..\src\Specify.Cli\Specify.Cli.csproj" />
+    <ProjectReference Include="..\..\src\Specman.Core\Specman.Core.csproj" />
+    <ProjectReference Include="..\..\src\Specman.Testing\Specman.Testing.csproj" />
+    <ProjectReference Include="..\..\src\Specman.Cli\Specman.Cli.csproj" />
   </ItemGroup>
 </Project>

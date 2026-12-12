@@ -1,6 +1,6 @@
 using System.Text.Json.Serialization;
 
-namespace Specify.Core;
+namespace Specman.Core;
 
 public enum TestOutcome { Passed, Failed, Blocked, NotExecuted, Error }
 

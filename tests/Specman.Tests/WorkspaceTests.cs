@@ -1,7 +1,7 @@
-using Specify.Core;
+using Specman.Core;
 using Xunit;
 
-namespace Specify.Tests;
+namespace Specman.Tests;
 
 public class WorkspaceTests
 {
@@ -11,10 +11,10 @@ public class WorkspaceTests
         using var tmp = new TempWorkspace();
         var ws = new WorkspaceService(tmp.Root);
         ws.Init();
-        Assert.True(File.Exists(Path.Combine(tmp.Root, ".specification", "project.json")));
-        Assert.True(Directory.Exists(Path.Combine(tmp.Root, ".specification", "specifications")));
-        Assert.True(Directory.Exists(Path.Combine(tmp.Root, ".specification", "results")));
-        Assert.True(Directory.Exists(Path.Combine(tmp.Root, ".specification", "history")));
+        Assert.True(File.Exists(Path.Combine(tmp.Root, ".specman", "project.json")));
+        Assert.True(Directory.Exists(Path.Combine(tmp.Root, ".specman", "specifications")));
+        Assert.True(Directory.Exists(Path.Combine(tmp.Root, ".specman", "results")));
+        Assert.True(Directory.Exists(Path.Combine(tmp.Root, ".specman", "history")));
         Assert.Equal(new DirectoryInfo(tmp.Root).Name, ws.ReadManifest().Name);
     }
 
@@ -60,7 +60,7 @@ public class WorkspaceTests
         Assert.Equal("USR-001", loadedReq.Id);
         Assert.Equal(2, loadedReq.AcceptanceCriteria.Count);
         // History snapshot of previous revision exists.
-        Assert.True(Directory.EnumerateFiles(Path.Combine(tmp.Root, ".specification", "history"), "*", SearchOption.AllDirectories).Any());
+        Assert.True(Directory.EnumerateFiles(Path.Combine(tmp.Root, ".specman", "history"), "*", SearchOption.AllDirectories).Any());
     }
 
     [Fact]

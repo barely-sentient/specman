@@ -2,9 +2,9 @@ using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
 using System.Text.Json;
-using Specify.Core;
+using Specman.Core;
 
-namespace Specify.Cli;
+namespace Specman.Cli;
 
 public sealed class Program
 {
@@ -13,9 +13,9 @@ public sealed class Program
         var command = args.FirstOrDefault(a => !a.StartsWith('-')) ?? "serve";
 
         if (Has(args, "--help") || Has(args, "-h")) { PrintHelp(); return 0; }
-        if (Has(args, "--version") || Has(args, "-v")) { Console.WriteLine("specify 1.0.0"); return 0; }
+        if (Has(args, "--version") || Has(args, "-v")) { Console.WriteLine("specman 1.0.0"); return 0; }
 
-        var root = OptionValue(args, "--root") ?? Environment.GetEnvironmentVariable("SPECIFY_ROOT")
+        var root = OptionValue(args, "--root") ?? Environment.GetEnvironmentVariable("SPECMAN_ROOT")
             ?? Environment.CurrentDirectory;
         var json = Has(args, "--json");
 
@@ -77,7 +77,7 @@ public sealed class Program
                     var url = app.Urls.FirstOrDefault() ?? $"http://127.0.0.1:{port}";
                     Console.WriteLine($"Specification editor: {url}");
                     Console.WriteLine("Press Ctrl+C to stop.");
-                    if (!Has(args, "--no-open") && Environment.GetEnvironmentVariable("SPECIFY_NO_OPEN") != "1" &&
+                    if (!Has(args, "--no-open") && Environment.GetEnvironmentVariable("SPECMAN_NO_OPEN") != "1" &&
                         !Console.IsOutputRedirected)
                     {
                         try { Process.Start(new ProcessStartInfo(url) { UseShellExecute = true }); } catch (Exception) { }
@@ -89,7 +89,7 @@ public sealed class Program
         }
         catch (Exception ex)
         {
-            Console.Error.WriteLine($"specify: {ex.Message}");
+            Console.Error.WriteLine($"specman: {ex.Message}");
             return 1;
         }
     }
@@ -123,7 +123,7 @@ public sealed class Program
     {
         builder.Services.AddSingleton(ws);
         builder.Services.AddProblemDetails();
-        builder.Services.AddExceptionHandler<SpecifyExceptionHandler>();
+        builder.Services.AddExceptionHandler<SpecmanExceptionHandler>();
         if (port is not null)
             builder.WebHost.UseUrls($"http://127.0.0.1:{port.Value}");
         else if (builder.Configuration["urls"] is null && Environment.GetEnvironmentVariable("ASPNETCORE_URLS") is null)
@@ -141,13 +141,13 @@ public sealed class Program
                     ctx.Context.Response.Headers.CacheControl = "no-cache";
             },
         });
-        app.MapSpecifyApi();
+        app.MapSpecmanApi();
         app.MapFallback(async context =>
         {
             if (context.Request.Path.StartsWithSegments("/api"))
             {
                 context.Response.StatusCode = StatusCodes.Status404NotFound;
-                await Results.Problem(statusCode: 404, title: "Not found", detail: "Unknown API route.", type: "urn:specify:not-found").ExecuteAsync(context);
+                await Results.Problem(statusCode: 404, title: "Not found", detail: "Unknown API route.", type: "urn:specman:not-found").ExecuteAsync(context);
                 return;
             }
             var webRoot = app.Environment.WebRootPath ?? Path.Combine(app.Environment.ContentRootPath, "wwwroot");
@@ -161,7 +161,7 @@ public sealed class Program
             else
             {
                 context.Response.StatusCode = StatusCodes.Status404NotFound;
-                await context.Response.WriteAsync("Specify editor assets not found. Build the frontend (see README).");
+                await context.Response.WriteAsync("Specman editor assets not found. Build the frontend (see README).");
             }
         });
     }
@@ -202,24 +202,24 @@ public sealed class Program
             var latest = r.Runs[0];
             Console.WriteLine($"Latest run {latest.StartedAt:g}: {latest.Passed} passed, {latest.Failed} failed of {latest.Total}");
         }
-        else Console.WriteLine("No test runs recorded yet. Run: specify run");
+        else Console.WriteLine("No test runs recorded yet. Run: specman run");
     }
 
     private static void PrintHelp()
     {
         Console.WriteLine("""
-        specify — specification authoring, verification and reporting
+        specman — specification authoring, verification and reporting
 
         Usage:
-          specify                 Start the local specification editor (initialises a workspace if needed)
-          specify init            Initialise .specification/ in this directory
-          specify status          Print verification status (add --json for machine-readable output)
-          specify report          Print the verification report (add --json)
-          specify run             Run associated .NET tests and record results (add --json)
-          specify serve [--port N] [--no-open] [--root DIR]
+          specman                 Start the local specification editor (initialises a workspace if needed)
+          specman init            Initialise .specman/ in this directory
+          specman status          Print verification status (add --json for machine-readable output)
+          specman report          Print the verification report (add --json)
+          specman run             Run associated .NET tests and record results (add --json)
+          specman serve [--port N] [--no-open] [--root DIR]
 
         Options:
-          --root DIR   Project root (default: nearest .specification workspace, else current directory)
+          --root DIR   Project root (default: nearest .specman workspace, else current directory)
           --json       JSON output (status/report/run)
           --no-open    Do not open a browser on serve
           --version    Print version

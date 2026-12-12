@@ -2,7 +2,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Xml.Linq;
 
-namespace Specify.Core;
+namespace Specman.Core;
 
 /// <summary>
 /// Executes .NET test projects via the standard `dotnet test` infrastructure

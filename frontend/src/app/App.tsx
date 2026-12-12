@@ -181,7 +181,7 @@ export function App() {
     }
   }
 
-  if (loading) return <div className="empty-state"><h1>Specify</h1><p>Loading workspace…</p></div>;
+  if (loading) return <div className="empty-state"><h1>Specman</h1><p>Loading workspace…</p></div>;
   if (loadError) return <div className="empty-state"><h1>Could not load workspace</h1><p>{loadError}</p></div>;
 
   return (

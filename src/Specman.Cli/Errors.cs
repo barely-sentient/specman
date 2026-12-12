@@ -1,12 +1,12 @@
 using System.Text.Json;
 using Microsoft.AspNetCore.Diagnostics;
 using Microsoft.AspNetCore.Mvc;
-using Specify.Core;
+using Specman.Core;
 
-namespace Specify.Cli;
+namespace Specman.Cli;
 
 /// <summary>Maps domain exceptions to RFC 9457 ProblemDetails (see Savo dotnet-http errors guide).</summary>
-public sealed class SpecifyExceptionHandler : IExceptionHandler
+public sealed class SpecmanExceptionHandler : IExceptionHandler
 {
     public async ValueTask<bool> TryHandleAsync(HttpContext context, Exception exception, CancellationToken cancellationToken)
     {
@@ -20,13 +20,13 @@ public sealed class SpecifyExceptionHandler : IExceptionHandler
                 statusCode: StatusCodes.Status404NotFound,
                 title: "Not found",
                 detail: n.Message,
-                type: "urn:specify:not-found",
+                type: "urn:specman:not-found",
                 extensions: new Dictionary<string, object?> { ["traceId"] = traceId }),
             JsonException => Results.Problem(
                 statusCode: StatusCodes.Status400BadRequest,
                 title: "Malformed request",
                 detail: "The request body was not valid JSON.",
-                type: "urn:specify:bad-json",
+                type: "urn:specman:bad-json",
                 extensions: new Dictionary<string, object?> { ["traceId"] = traceId }),
             _ => null!,
         };

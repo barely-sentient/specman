@@ -2,10 +2,10 @@ using Microsoft.AspNetCore.Builder;
 using System.Net;
 using System.Text;
 using System.Text.Json;
-using Specify.Cli;
+using Specman.Cli;
 using Xunit;
 
-namespace Specify.Tests;
+namespace Specman.Tests;
 
 /// <summary>Integration tests: real HTTP pipeline against a temp workspace (no developer data touched).</summary>
 public class ApiTests : IAsyncLifetime
@@ -38,7 +38,7 @@ public class ApiTests : IAsyncLifetime
     {
         var health = await _client.GetAsync("/api/v1/health");
         health.EnsureSuccessStatusCode();
-        Assert.Contains("specify-tests-", await health.Content.ReadAsStringAsync());
+        Assert.Contains("specman-tests-", await health.Content.ReadAsStringAsync());
 
         var ws = await _client.GetAsync("/api/v1/workspace");
         ws.EnsureSuccessStatusCode();

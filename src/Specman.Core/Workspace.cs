@@ -1,9 +1,9 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
-namespace Specify.Core;
+namespace Specman.Core;
 
-/// <summary>Persistence for a project's .specification workspace. The single owner of on-disk format.</summary>
+/// <summary>Persistence for a project's .specman workspace. The single owner of on-disk format.</summary>
 public sealed class WorkspaceService
 {
     private static readonly JsonSerializerOptions JsonOptions = new()
@@ -18,7 +18,7 @@ public sealed class WorkspaceService
     private readonly object _lock = new();
 
     public string RootDir { get; }
-    public string SpecificationDir => Path.Combine(RootDir, ".specification");
+    public string SpecificationDir => Path.Combine(RootDir, ".specman");
     public string SpecsDir => Path.Combine(SpecificationDir, "specifications");
     public string ResultsDir => Path.Combine(SpecificationDir, "results");
     public string HistoryDir => Path.Combine(SpecificationDir, "history");
@@ -27,13 +27,13 @@ public sealed class WorkspaceService
 
     public static JsonSerializerOptions Options => JsonOptions;
 
-    /// <summary>Walk up from <paramref name="startDir"/> looking for an existing .specification/project.json.</summary>
+    /// <summary>Walk up from <paramref name="startDir"/> looking for an existing .specman/project.json.</summary>
     public static string? FindWorkspaceRoot(string startDir)
     {
         var dir = new DirectoryInfo(Path.GetFullPath(startDir));
         while (dir is not null)
         {
-            if (File.Exists(Path.Combine(dir.FullName, ".specification", "project.json")))
+            if (File.Exists(Path.Combine(dir.FullName, ".specman", "project.json")))
                 return dir.FullName;
             dir = dir.Parent;
         }

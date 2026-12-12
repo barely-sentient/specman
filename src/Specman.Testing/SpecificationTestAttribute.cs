@@ -1,4 +1,4 @@
-namespace Specify.Testing;
+namespace Specman.Testing;
 
 /// <summary>
 /// Associates a test method (or every test method in a test class) with one or

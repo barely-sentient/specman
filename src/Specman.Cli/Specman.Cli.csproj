@@ -4,19 +4,20 @@
     <TargetFramework>net10.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
-    <RootNamespace>Specify.Cli</RootNamespace>
+    <RootNamespace>Specman.Cli</RootNamespace>
     <PackAsTool>true</PackAsTool>
     <IsPackable>true</IsPackable>
-    <ToolCommandName>specify</ToolCommandName>
-    <PackageId>Specify</PackageId>
+    <ToolCommandName>specman</ToolCommandName>
+    <PackageId>Specman</PackageId>
     <Description>Specification authoring, verification testing and reporting tool.</Description>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
     <Version>1.0.0</Version>
     <EnableDefaultContentItems>false</EnableDefaultContentItems>
     <StaticWebAssetsEnabled>false</StaticWebAssetsEnabled>
   </PropertyGroup>
   <ItemGroup>
-    <ProjectReference Include="..\Specify.Core\Specify.Core.csproj" />
-    <ProjectReference Include="..\Specify.Testing\Specify.Testing.csproj" />
+    <ProjectReference Include="..\Specman.Core\Specman.Core.csproj" />
+    <ProjectReference Include="..\Specman.Testing\Specman.Testing.csproj" />
   </ItemGroup>
   <ItemGroup>
     <Content Include="wwwroot\**\*">

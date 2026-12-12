@@ -1,7 +1,7 @@
 using System.ComponentModel.DataAnnotations;
-using Specify.Core;
+using Specman.Core;
 
-namespace Specify.Cli;
+namespace Specman.Cli;
 
 public sealed record CreateSpecRequest(
     [property: Required, StringLength(200, MinimumLength = 1)] string Title,
@@ -16,15 +16,15 @@ public sealed record RunRequest;
 public sealed record ManualConfirmRequest(bool Confirmed, string? ConfirmedBy);
 
 /// <summary>
-/// Thin HTTP layer over Specify.Core services (per Savo dotnet-http: DTOs in/out,
+/// Thin HTTP layer over Specman.Core services (per Savo dotnet-http: DTOs in/out,
 /// no business logic in endpoints, ProblemDetails for errors). Local-first tool:
 /// bound to loopback, no auth, same-origin editor only.
 /// </summary>
-public static class SpecifyApi
+public static class SpecmanApi
 {
-    public static void MapSpecifyApi(this WebApplication app)
+    public static void MapSpecmanApi(this WebApplication app)
     {
-        var api = app.MapGroup("/api/v1").WithTags("Specify");
+        var api = app.MapGroup("/api/v1").WithTags("Specman");
 
         api.MapGet("/health", (WorkspaceService ws) => TypedResults.Ok(new
         {

@@ -1,4 +1,4 @@
-namespace Specify.Core;
+namespace Specman.Core;
 
 public sealed class SpecSummary
 {

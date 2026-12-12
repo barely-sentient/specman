@@ -3,7 +3,7 @@ using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 
-namespace Specify.Core;
+namespace Specman.Core;
 
 public sealed class TestAssociation
 {
@@ -21,7 +21,7 @@ public sealed class TestAssociation
 /// </summary>
 public sealed class AssociationDiscovery
 {
-    private static readonly string[] SkipDirs = { "bin", "obj", ".specification", ".savo", "node_modules", ".git" };
+    private static readonly string[] SkipDirs = { "bin", "obj", ".specman", ".savo", "node_modules", ".git" };
 
     public static IReadOnlyList<TestAssociation> Scan(string rootDir)
     {
@@ -126,7 +126,7 @@ public static class TestProjectDiscovery
         {
             var rel = Path.GetRelativePath(rootDir, proj);
             if (rel.Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
-                    .Any(s => s.Equals(".specification", StringComparison.OrdinalIgnoreCase) ||
+                    .Any(s => s.Equals(".specman", StringComparison.OrdinalIgnoreCase) ||
                               s.Equals(".savo", StringComparison.OrdinalIgnoreCase) ||
                               s.Equals("bin", StringComparison.OrdinalIgnoreCase) ||
                               s.Equals("obj", StringComparison.OrdinalIgnoreCase)))

@@ -1,7 +1,7 @@
-using Specify.Core;
+using Specman.Core;
 using Xunit;
 
-namespace Specify.Tests;
+namespace Specman.Tests;
 
 public class VerificationTests
 {

@@ -3,7 +3,9 @@
     <TargetFramework>net10.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
-    <RootNamespace>Specify.Testing</RootNamespace>
-    <Description>Attribute for associating .NET tests with specification requirements and acceptance criteria.</Description>
+    <RootNamespace>Specman.Core</RootNamespace>
   </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="4.12.0" />
+  </ItemGroup>
 </Project>

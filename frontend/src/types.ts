@@ -1,4 +1,4 @@
-// Mirrors the Specify.Core JSON contract (camelCase).
+// Mirrors the Specman.Core JSON contract (camelCase).
 export interface ManualConfirmation {
   confirmed: boolean;
   confirmedAt?: string | null;

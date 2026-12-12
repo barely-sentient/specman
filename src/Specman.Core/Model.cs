@@ -1,6 +1,6 @@
 using System.Text.Json.Serialization;
 
-namespace Specify.Core;
+namespace Specman.Core;
 
 /// <summary>One specification document stored as a single JSON file.</summary>
 public sealed class SpecDocument
@@ -53,7 +53,7 @@ public sealed class AcceptanceCriterion
     public string Description { get; set; } = "";
 }
 
-/// <summary>.specification/project.json</summary>
+/// <summary>.specman/project.json</summary>
 public sealed class ProjectManifest
 {
     public int SchemaVersion { get; set; } = 1;

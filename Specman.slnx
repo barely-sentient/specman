@@ -1,0 +1,10 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/Specman.Cli/Specman.Cli.csproj" />
+    <Project Path="src/Specman.Core/Specman.Core.csproj" />
+    <Project Path="src/Specman.Testing/Specman.Testing.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Specman.Tests/Specman.Tests.csproj" />
+  </Folder>
+</Solution>

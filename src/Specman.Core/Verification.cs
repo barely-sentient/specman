@@ -1,4 +1,4 @@
-namespace Specify.Core;
+namespace Specman.Core;
 
 public enum VerificationState { NotCovered, NotRun, Passed, Failed, Blocked, Manual }
 
