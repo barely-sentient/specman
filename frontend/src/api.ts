@@ -1,5 +1,5 @@
 import type {
-  Report, RunRecord, SpecDocument, SpecSummary,
+  AiDraftRequirement, AiStatus, AiTestSuggestion, Report, RunRecord, SpecDocument, SpecSummary,
 } from "./types";
 
 interface ProblemDetails {
@@ -47,6 +47,26 @@ export const api = {
   report: () => request<Report>("/api/v1/report"),
   runTests: () => request<RunRecord>("/api/v1/runs", { method: "POST", body: "{}" }),
   getRun: (id: string) => request<RunRecord>(`/api/v1/runs/${encodeURIComponent(id)}`),
+  aiStatus: () => request<AiStatus>("/api/v1/ai/status"),
+  aiModels: () => request<string[]>("/api/v1/ai/models"),
+  saveAiConfig: (cfg: { enabled: boolean; provider: string; model?: string | null; baseUrl?: string | null; apiKeyEnv?: string | null }) =>
+    request<unknown>("/api/v1/ai/config", { method: "PUT", body: JSON.stringify(cfg) }),
+  aiChat: (messages: { role: string; content: string }[]) =>
+    request<{ reply: string }>("/api/v1/ai/chat", { method: "POST", body: JSON.stringify({ messages }) }),
+  aiSuggestCriteria: (specId: string, requirementId: string) =>
+    request<{ criteria: string[] }>("/api/v1/ai/suggest-criteria", {
+      method: "POST", body: JSON.stringify({ specId, requirementId }),
+    }),
+  aiDraftRequirement: (prompt: string, specId?: string) =>
+    request<AiDraftRequirement>("/api/v1/ai/draft-requirement", {
+      method: "POST", body: JSON.stringify({ prompt, specId }),
+    }),
+  aiSuggestTests: (specId: string, requirementId: string) =>
+    request<AiTestSuggestion>("/api/v1/ai/suggest-tests", {
+      method: "POST", body: JSON.stringify({ specId, requirementId }),
+    }),
+  aiExplainFailures: () =>
+    request<{ explanation: string }>("/api/v1/ai/explain-failures", { method: "POST", body: "{}" }),
   confirmManual: (specId: string, requirementId: string, confirmed: boolean) =>
     request<SpecDocument>(
       `/api/v1/specifications/${encodeURIComponent(specId)}/requirements/${encodeURIComponent(requirementId)}/manual-confirmation`,

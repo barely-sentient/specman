@@ -128,6 +128,11 @@ public async Task ValidRegistrationCreatesUser()
 - Works with **xUnit, NUnit, or MSTest** — discovery reads the attribute from source, execution uses the standard `dotnet test` + TRX pipeline you already trust
 - Test projects are **auto-discovered** in your repo — point Specman at an existing solution and it finds them
 
+```xml
+<!-- in your test project -->
+<PackageReference Include="Specman.Testing" Version="1.0.0" />
+```
+
 ## Built for coding agents, too
 
 Specman is fully useful with no LLM in the loop — that's the point. But it's also shaped exactly the way powerful agents need:
@@ -138,6 +143,57 @@ Specman is fully useful with no LLM in the loop — that's the point. But it's a
 - **Local-first and offline:** loopback-only server, no accounts, no cloud, no telemetry. Your spec never leaves your machine unless you commit it.
 
 Give an agent Specman and it stops guessing what "done" means. It can see the acceptance criteria, see which ones lack evidence, write the tests, run them, and report back: *"USR-001-A and USR-001-B now pass; USR-003 still has no coverage."*
+
+### AI assistant in the editor
+
+Open **AI assistant** (top bar) and the model works *from your live specification and verification state* — not from a blank chat box:
+
+![Specman AI assistant panel: provider configured via OpenCode CLI, with specification and development help actions](docs/images/ai-panel.jpeg)
+
+- **Suggest acceptance criteria** for a requirement — review each bullet, add the good ones in one click (nothing is saved until you approve it)
+- **Draft a requirement** from a plain-language sentence ("users can reset a forgotten password via an emailed link…")
+- **Generate test code** for a requirement's criteria — AI-written when a model is configured, deterministic `[Fact]`/`[SpecificationTest]` stubs otherwise (works with no AI at all)
+- **Explain latest failures** — grounded in the actual failing tests, their requirement IDs, and any blocked projects
+- **Ask about the project** — free-form chat with the spec context attached
+
+Providers (configure in the panel, or in `.specman/ai.json`):
+
+| Provider | What it uses | Key needed |
+|---|---|---|
+| `ollama` | Your local Ollama server (`http://localhost:11434` by default) | none |
+| `opencode-cli` | The `opencode` CLI you already signed in — including an **OpenCode Go** subscription — run headlessly | none (your existing sign-in) |
+| `opencode-go` | OpenAI-compatible API at `opencode.ai/inference/go` | `OPENCODE_API_KEY` |
+| `opencode-zen` | OpenAI-compatible API at `opencode.ai/inference` | `OPENCODE_API_KEY` |
+| `openai` | OpenAI API | `OPENAI_API_KEY` |
+| `openai-compatible` | Any custom endpoint (LM Studio, llama.cpp, …) | optional, per your server |
+
+```jsonc
+// .specman/ai.json  — keys are NEVER stored here; they come from your environment
+{ "enabled": true, "provider": "ollama", "model": "llama3.1", "baseUrl": "http://localhost:11434" }
+```
+
+Environment overrides: `SPECMAN_AI_PROVIDER`, `SPECMAN_AI_MODEL`, `SPECMAN_AI_BASE_URL`, `SPECMAN_AI_API_KEY`, `SPECMAN_AI_ENABLED=false`. With a cloud provider selected, the relevant spec context is sent to that provider — choose Ollama or the OpenCode CLI if you want everything to stay on your machine.
+
+### MCP: let coding agents drive Specman directly
+
+Specman ships a **Model Context Protocol server** with 18 tools, two transports, and prompt templates:
+
+```bash
+specman mcp        # stdio transport — for OpenCode and any local MCP client
+# or, while the editor runs:  POST /api/v1/mcp
+```
+
+OpenCode (`opencode.json` in your project):
+
+```jsonc
+{
+  "mcp": {
+    "specman": { "type": "local", "command": ["specman", "mcp"], "enabled": true }
+  }
+}
+```
+
+Tools include `list_specifications`, `get_specification`, `create_specification`, `add_group`, `add_requirement`, `add_criterion`, **`add_criteria`** (bulk bullet points), `update_requirement`, `get_report`, `list_uncovered` ("what should I work on next?"), `get_requirement_status`, `run_tests`, `get_run`/`list_runs`, `generate_test_stubs`, plus AI-backed `ai_suggest_criteria`, `ai_draft_requirement`, and `ai_explain_failures`. Resources at `specman://specifications`, `specman://report`, `specman://runs`, and prompts like `draft_acceptance_criteria` and `write_tests_for_requirement` round it out. Typical agent loop: *"check what's uncovered, draft criteria for it, stub the tests, run them, tell me what's still red."*
 
 ## Everything lives in your repo
 
@@ -171,6 +227,7 @@ APIs, the editor, the CLI, and future integrations all consume the same model. T
 
 ```bash
 specman              # start the editor (initialises .specman/ if needed)
+specman mcp          # start the MCP server on stdio (for OpenCode / MCP clients)
 specman init         # initialise a workspace here
 specman run          # discover + execute test projects, record results, flag regressions
 specman status       # verification summary at a glance
@@ -182,11 +239,11 @@ specman serve --port 5199 --no-open
 
 | Project | What it does |
 |---|---|
-| `src/Specman.Core` | Specification model, persistence, validation, Roslyn association discovery, test execution + TRX parsing, verification & regression math, reporting — zero UI/HTTP dependencies |
-| `src/Specman.Testing` | The `[SpecificationTest]` attribute your test projects reference |
-| `src/Specman.Cli` | The `specman` tool: CLI + thin ASP.NET Core minimal-API layer (ProblemDetails errors, exception-handler-first pipeline) |
+| `src/Specman.Core` | Specification model, persistence, validation, Roslyn association discovery, `dotnet test` execution + TRX parsing, verification & regression math, reporting, AI providers (Ollama / OpenAI-compatible / OpenCode CLI) + test-stub generation — zero UI/HTTP dependencies |
+| `src/Specman.Testing` | The `[SpecificationTest]` attribute your test projects reference (published as its own NuGet package) |
+| `src/Specman.Cli` | The `specman` tool: CLI + thin ASP.NET Core minimal-API layer (ProblemDetails errors), the AI panel endpoints, and the MCP server (stdio `specman mcp` + `POST /api/v1/mcp`) |
 | `frontend` | React + TypeScript editor, strict TS, Sass design tokens — built with **esbuild + esbuild-sass-plugin (deliberately no Vite)** into hashed assets served by the tool |
-| `tests/Specman.Tests` | 22-test suite covering persistence, stable IDs, discovery, verification/regression rules, and real-HTTP integration — all in temp directories, never touching your data |
+| `tests/Specman.Tests` | 48-test suite covering persistence, stable IDs, discovery, verification/regression rules, AI providers, MCP protocol + stdio transport, and real-HTTP integration — all in temp directories, never touching your data |
 
 Requires the **.NET 10 runtime** (Node ≥ 18 only if you rebuild the frontend from source).
 
@@ -195,6 +252,15 @@ dotnet test Specman.slnx                                    # backend tests
 npm --prefix frontend install && npm --prefix frontend run build   # frontend (typecheck: `run typecheck`)
 dotnet pack src/Specman.Cli -c Release -p:BuildFrontend=true -o ./pkg
 ```
+
+## Publishing to NuGet (maintainers)
+
+`.github/workflows/publish-nuget.yml` builds the frontend, runs the full test suite, and packs **both** packages — the `Specman` .NET tool and the `Specman.Testing` library (versions always move together):
+
+- **Push a `v*` tag** (e.g. `v1.2.0`) → version comes from the tag, publish runs automatically.
+- **Manual dry run:** Actions → *Publish to NuGet* → Run workflow (packs + uploads artifacts; tick *publish* only when you mean it).
+
+One-time setup: create an API key at nuget.org (scope: push new packages for `Specman` + `Specman.Testing`) and store it as the **`NUGET_API_KEY`** repository secret. Until that secret exists, tagged runs will pack and test everything, then fail at the push step — nothing broken, just unpublished.
 
 ## Honest limitations
 

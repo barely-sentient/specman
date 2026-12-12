@@ -1,0 +1,79 @@
+name: Publish to NuGet
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: "Push packages to nuget.org (requires NUGET_API_KEY secret)"
+        type: boolean
+        default: false
+      version:
+        description: "Version to pack (blank = 1.0.0; tags use the tag name without 'v')"
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 10
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Determine version
+        id: version
+        shell: bash
+        run: |
+          if [ "${{ github.ref_type }}" = "tag" ]; then
+            V="${GITHUB_REF_NAME#v}"
+          elif [ -n "${{ inputs.version }}" ]; then
+            V="${{ inputs.version }}"
+          else
+            V="1.0.0"
+          fi
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+          echo "Packing version $V"
+
+      - name: Build frontend (esbuild + Sass, no Vite)
+        working-directory: frontend
+        run: |
+          npm ci --no-audit --no-fund
+          npm run typecheck
+          npm run build
+
+      - name: Test
+        run: dotnet test Specman.slnx -c Release --nologo
+
+      - name: Pack Specman.Testing (library)
+        run: dotnet pack src/Specman.Testing/Specman.Testing.csproj -c Release -p:Version=${{ steps.version.outputs.version }} -o pkg --nologo
+
+      - name: Pack Specman (CLI tool)
+        run: dotnet pack src/Specman.Cli/Specman.Cli.csproj -c Release -p:Version=${{ steps.version.outputs.version }} -o pkg --nologo
+
+      - name: Upload packages
+        uses: actions/upload-artifact@v4
+        with:
+          name: nuget-packages
+          path: pkg/*.nupkg
+
+      - name: Push to NuGet.org
+        if: github.ref_type == 'tag' || inputs.publish
+        shell: bash
+        run: dotnet nuget push pkg/*.nupkg --api-key "${{ secrets.NUGET_API_KEY }}" --source https://api.nuget.org/v3/index.json --skip-duplicate --non-interactive

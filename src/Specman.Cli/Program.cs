@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Net;
+using System.Reflection;
 using System.Net.Sockets;
 using System.Text.Json;
 using Specman.Core;
@@ -8,12 +9,24 @@ namespace Specman.Cli;
 
 public sealed class Program
 {
+    public static string Version
+    {
+        get
+        {
+            var info = typeof(Program).Assembly
+                .GetCustomAttribute<System.Reflection.AssemblyInformationalVersionAttribute>()?.InformationalVersion;
+            if (string.IsNullOrEmpty(info)) return "1.0.0";
+            var plus = info.IndexOf('+');
+            return plus >= 0 ? info[..plus] : info;
+        }
+    }
+
     public static async Task<int> Main(string[] args)
     {
         var command = args.FirstOrDefault(a => !a.StartsWith('-')) ?? "serve";
 
         if (Has(args, "--help") || Has(args, "-h")) { PrintHelp(); return 0; }
-        if (Has(args, "--version") || Has(args, "-v")) { Console.WriteLine("specman 1.0.0"); return 0; }
+        if (Has(args, "--version") || Has(args, "-v")) { Console.WriteLine($"specman {Version}"); return 0; }
 
         var root = OptionValue(args, "--root") ?? Environment.GetEnvironmentVariable("SPECMAN_ROOT")
             ?? Environment.CurrentDirectory;
@@ -61,6 +74,13 @@ public sealed class Program
                             Console.WriteLine($"  REGRESSION {r.TargetId}: passed -> failed");
                     }
                     return run.FailedCount > 0 || run.Results.Count == 0 || run.Projects.Any(p => p.Status == "blocked") ? 1 : 0;
+                }
+                case "mcp":
+                {
+                    // Stdio MCP server: stdout is reserved for JSON-RPC; log to stderr only.
+                    var ws = WorkspaceService.DiscoverOrInit(root, out _);
+                    await McpStdio.RunAsync(ws, Console.In, Console.Out);
+                    return 0;
                 }
                 case "serve":
                 default:
@@ -122,6 +142,7 @@ public sealed class Program
     private static void Configure(WebApplicationBuilder builder, WorkspaceService ws, int? port)
     {
         builder.Services.AddSingleton(ws);
+        builder.Services.AddSingleton(new HttpClient { Timeout = TimeSpan.FromMinutes(5) });
         builder.Services.AddProblemDetails();
         builder.Services.AddExceptionHandler<SpecmanExceptionHandler>();
         if (port is not null)
@@ -216,6 +237,7 @@ public sealed class Program
           specman status          Print verification status (add --json for machine-readable output)
           specman report          Print the verification report (add --json)
           specman run             Run associated .NET tests and record results (add --json)
+          specman mcp             Start the MCP server on stdio (for OpenCode / MCP clients)
           specman serve [--port N] [--no-open] [--root DIR]
 
         Options:

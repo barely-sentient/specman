@@ -1,0 +1,332 @@
+using System.Text;
+using System.Text.Json;
+
+namespace Specman.Core.Ai;
+
+public sealed class AiStatus
+{
+    public bool Enabled { get; set; }
+    public string Provider { get; set; } = "";
+    public string? Model { get; set; }
+    public string? BaseUrl { get; set; }
+    public bool Configured { get; set; }
+    public bool Reachable { get; set; }
+    public string Message { get; set; } = "";
+    public List<string> Models { get; set; } = new();
+    public string Guidance { get; set; } = "";
+}
+
+public sealed class DraftRequirement
+{
+    public string Title { get; set; } = "";
+    public string Description { get; set; } = "";
+    public List<string> Criteria { get; set; } = new();
+}
+
+public sealed class TestSuggestion
+{
+    public string Code { get; set; } = "";
+    /// <summary>"ai" | "template"</summary>
+    public string Source { get; set; } = "template";
+}
+
+/// <summary>
+/// AI assistance layered on the specification model: suggest acceptance criteria,
+/// draft requirements, suggest tests, explain failures. Every operation builds its
+/// prompt from the live spec + verification report, so answers are grounded in the
+/// actual project state — and nothing is persisted without the caller applying it.
+/// </summary>
+public sealed class AiService
+{
+    private const string SystemPrompt =
+        "You are an assistant inside Specman, a specification-driven development tool. " +
+        "Requirements have stable IDs (e.g. USR-001) and acceptance criteria (e.g. USR-001-A). " +
+        "Tests tagged with those IDs are the evidence a criterion is met. " +
+        "Be precise, pragmatic, and brief. Never invent requirement IDs that were not given to you.";
+
+    private readonly WorkspaceService _ws;
+    private readonly IAiProvider? _provider;
+    private readonly AiConfig _config;
+
+    public AiService(WorkspaceService ws, IAiProvider? provider = null, AiConfig? config = null)
+    {
+        _ws = ws;
+        _config = config ?? AiConfig.Load(ws.RootDir);
+        _provider = provider;
+    }
+
+    public AiConfig Config => _config;
+
+    public static AiService Create(WorkspaceService ws, HttpClient? http = null)
+    {
+        var config = AiConfig.Load(ws.RootDir);
+        IAiProvider? provider = null;
+        if (config.Enabled)
+        {
+            try { provider = AiProviderFactory.Create(config, http, workingDirectory: ws.RootDir); }
+            catch (AiNotConfiguredException) { provider = null; }
+        }
+        return new AiService(ws, provider, config);
+    }
+
+    public async Task<AiStatus> GetStatusAsync(CancellationToken ct = default)
+    {
+        var preset = AiPresets.For(_config.Provider);
+        var status = new AiStatus
+        {
+            Enabled = _config.Enabled,
+            Provider = _config.Provider,
+            Model = _config.Model,
+            BaseUrl = string.IsNullOrWhiteSpace(_config.EffectiveBaseUrl()) ? null : _config.EffectiveBaseUrl(),
+            Guidance = preset.Guidance,
+        };
+
+        if (!_config.Enabled)
+        {
+            status.Message = "AI is disabled in configuration (SPECMAN_AI_ENABLED=false or ai.json enabled:false).";
+            return status;
+        }
+        if (_provider is null)
+        {
+            status.Message = preset.Guidance;
+            return status;
+        }
+
+        status.Configured = true;
+        try
+        {
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeout.CancelAfter(TimeSpan.FromSeconds(5));
+            status.Models = (await _provider.ListModelsAsync(timeout.Token)).ToList();
+            status.Reachable = true;
+            status.Model ??= status.Models.FirstOrDefault();
+            status.Message = status.Models.Count > 0
+                ? $"Provider '{_config.Provider}' is reachable with {status.Models.Count} model(s)."
+                : $"Provider '{_config.Provider}' is reachable but lists no models.";
+        }
+        catch (Exception ex)
+        {
+            status.Message = $"{preset.Guidance} (error: {ex.Message})";
+        }
+        return status;
+    }
+
+    public Task<IReadOnlyList<string>> ListModelsAsync(CancellationToken ct = default) =>
+        RequireProvider().ListModelsAsync(ct);
+
+    public async Task<string> ChatAsync(IReadOnlyList<AiChatMessage> userMessages, CancellationToken ct = default)
+    {
+        var messages = new List<AiChatMessage>
+        {
+            new("system", SystemPrompt + "\n\nCurrent project context:\n" + BuildContext()),
+        };
+        messages.AddRange(userMessages);
+        return await RequireProvider().ChatAsync(messages, ct);
+    }
+
+    public async Task<List<string>> SuggestCriteriaAsync(string specId, string requirementId, CancellationToken ct = default)
+    {
+        var (spec, req) = FindRequirement(specId, requirementId);
+        var prompt =
+            $"For the requirement below, propose acceptance criteria: small, concrete, testable bullet points " +
+            $"describing observable behaviour. Do not repeat existing criteria. Return ONLY JSON: {{\"criteria\":[\"...\",\"...\"]}} with 3-6 items.\n\n" +
+            $"Requirement {req.Id}: {req.Title}\nDescription: {req.Description}\n" +
+            $"Existing criteria:\n{string.Join("\n", req.AcceptanceCriteria.Select(c => $"- {c.Id}: {c.Description}"))}\n" +
+            $"Specification: {spec.Title}";
+        var raw = await ChatRawAsync(prompt, ct);
+        var json = JsonExtraction.ExtractObject(raw);
+        try
+        {
+            using var doc = JsonDocument.Parse(json!);
+            if (doc.RootElement.TryGetProperty("criteria", out var arr))
+                return arr.EnumerateArray()
+                    .Select(e => e.ValueKind == JsonValueKind.String ? e.GetString()!.Trim() : "")
+                    .Where(s => s.Length > 0).ToList();
+        }
+        catch (Exception) { }
+        throw new AiProviderException("AI response did not contain a JSON criteria list. Raw response: " + Truncate(raw));
+    }
+
+    public async Task<DraftRequirement> DraftRequirementAsync(string userPrompt, string? specId = null, CancellationToken ct = default)
+    {
+        var specContext = specId is not null
+            ? _ws.LoadSpec(specId) is { } s ? $"Specification '{s.Title}' ({s.Id})" : ""
+            : "the project specification";
+        var prompt =
+            $"Draft one new requirement for {specContext} from this intent:\n\"{userPrompt}\"\n\n" +
+            $"Return ONLY JSON: {{\"title\":\"short imperative title\",\"description\":\"1-3 sentences\",\"criteria\":[\"testable bullet\",\"...\"]}} " +
+            $"with 2-5 acceptance criteria. Criteria must be concrete and independently testable.";
+        var raw = await ChatRawAsync(prompt, ct);
+        var json = JsonExtraction.ExtractObject(raw);
+        try
+        {
+            using var doc = JsonDocument.Parse(json!);
+            var root = doc.RootElement;
+            return new DraftRequirement
+            {
+                Title = root.TryGetProperty("title", out var t) && t.ValueKind == JsonValueKind.String ? t.GetString()! : "",
+                Description = root.TryGetProperty("description", out var d) && d.ValueKind == JsonValueKind.String ? d.GetString()! : "",
+                Criteria = root.TryGetProperty("criteria", out var arr)
+                    ? arr.EnumerateArray().Select(e => e.ValueKind == JsonValueKind.String ? e.GetString()!.Trim() : "").Where(s => s.Length > 0).ToList()
+                    : new List<string>(),
+            };
+        }
+        catch (Exception)
+        {
+            throw new AiProviderException("AI response was not a JSON draft requirement. Raw response: " + Truncate(raw));
+        }
+    }
+
+    /// <summary>AI-generated test code when a provider is configured; deterministic template stubs otherwise.</summary>
+    public async Task<TestSuggestion> SuggestTestsAsync(string specId, string requirementId, CancellationToken ct = default)
+    {
+        var (spec, req) = FindRequirement(specId, requirementId);
+        if (_provider is null || !_config.Enabled)
+            return new TestSuggestion { Code = TestStubGenerator.Generate(req), Source = "template" };
+
+        var prompt =
+            $"Write xUnit C# test stubs that verify this requirement in '{spec.Title}'. " +
+            $"For each acceptance criterion, write one test method with [Fact] and [SpecificationTest(\"<criterion id>\")] exactly. " +
+            $"Use Arrange/Act/Assert comments and TODO placeholders where project types are unknown; do not invent APIs, mark them TODO. " +
+            $"Return ONLY a single ```csharp code block.\n\n" +
+            $"Requirement {req.Id}: {req.Title}\nDescription: {req.Description}\nCriteria:\n" +
+            string.Join("\n", req.AcceptanceCriteria.Select(c => $"- {c.Id}: {c.Description}")) +
+            (req.AcceptanceCriteria.Count == 0 ? $"- {req.Id} (the requirement itself)" : "");
+        var raw = await ChatRawAsync(prompt, ct);
+        var code = JsonExtraction.ExtractCodeBlock(raw) ?? raw.Trim();
+        return new TestSuggestion { Code = code, Source = "ai" };
+    }
+
+    public async Task<string> ExplainFailuresAsync(CancellationToken ct = default)
+    {
+        var runs = _ws.LoadRuns();
+        var latest = runs.LastOrDefault();
+        if (latest is null) return "No test runs recorded yet. Run the tests first (specman run).";
+        var failures = latest.Results.Where(r => r.Outcome == "failed").ToList();
+        var blocked = latest.Projects.Where(p => p.Status == "blocked").ToList();
+        if (failures.Count == 0 && blocked.Count == 0)
+            return $"Latest run ({latest.StartedAt:g}) had no failures or blocked projects: {latest.PassedCount} passed. Nothing to explain.";
+
+        var report = ReportService.Build(_ws);
+        var failureText = new StringBuilder();
+        foreach (var f in failures)
+        {
+            var targets = report.Associations.Where(a => a.TestName.EndsWith(f.TestName.Split('.').Last(), StringComparison.OrdinalIgnoreCase))
+                .Select(a => a.TargetId).Distinct().ToList();
+            failureText.AppendLine($"- Test {f.TestName}{(targets.Count > 0 ? $" (verifies {string.Join(", ", targets)})" : "")}: {f.ErrorMessage}");
+        }
+        foreach (var b in blocked)
+            failureText.AppendLine($"- Blocked project {b.ProjectPath}: {b.Error}");
+
+        var prompt =
+            "Explain these test failures concisely: likely cause per failure, whether it looks like a product bug, " +
+            "a test bug, or an environment issue, and the concrete next debugging step. Reference requirement/criterion IDs where given.\n\n" + failureText;
+        return await ChatRawAsync(prompt, ct);
+    }
+
+    // ---- helpers ----
+
+    private IAiProvider RequireProvider() =>
+        _provider ?? throw new AiNotConfiguredException(
+            $"AI provider '{_config.Provider}' is not configured/reachable. {AiPresets.For(_config.Provider).Guidance}");
+
+    private async Task<string> ChatRawAsync(string userPrompt, CancellationToken ct)
+    {
+        var messages = new List<AiChatMessage>
+        {
+            new("system", SystemPrompt),
+            new("user", userPrompt),
+        };
+        return await RequireProvider().ChatAsync(messages, ct);
+    }
+
+    private (SpecDocument Spec, RequirementNode Req) FindRequirement(string specId, string requirementId)
+    {
+        var spec = _ws.LoadSpec(specId) ?? throw new SpecNotFoundException(specId);
+        var req = SpecTree.Requirements(spec.Nodes)
+            .FirstOrDefault(r => string.Equals(r.Id, requirementId, StringComparison.OrdinalIgnoreCase))
+            ?? throw new SpecNotFoundException(requirementId);
+        return (spec, req);
+    }
+
+    internal string BuildContext()
+    {
+        var report = ReportService.Build(_ws);
+        var sb = new StringBuilder();
+        sb.AppendLine($"Project: {report.ProjectName}; specs: {report.TotalSpecifications}, requirements: {report.TotalRequirements}, criteria: {report.TotalAcceptanceCriteria}.");
+        sb.AppendLine($"Verification: {report.Passed} passed, {report.Failed} failed, {report.NotCovered} not covered, {report.NotRun} not run, {report.Blocked} blocked, {report.Manual} manual.");
+        foreach (var r in report.Requirements)
+            sb.AppendLine($"- {r.RequirementId} [{r.State}] (tests: {r.TestCount})");
+        if (report.Regressions.Count > 0)
+            sb.AppendLine("Regressions: " + string.Join(", ", report.Regressions.Select(x => x.TargetId)));
+        return sb.ToString();
+    }
+
+    private static string Truncate(string s) => s.Length > 300 ? s[..300] + "…" : s;
+}
+
+/// <summary>Deterministic xUnit stubs per criterion — useful with or without an AI provider.</summary>
+public static class TestStubGenerator
+{
+    public static string Generate(RequirementNode req)
+    {
+        var targets = req.AcceptanceCriteria.Count > 0
+            ? req.AcceptanceCriteria.Select(c => (c.Id, c.Description)).ToList()
+            : new List<(string, string)> { (req.Id, req.Title) };
+        var className = Sanitize(req.Id) + "Tests";
+        var sb = new StringBuilder();
+        sb.AppendLine("// Generated by Specman from the specification. Fill in the Arrange/Act/Assert bodies");
+        sb.AppendLine("// with your project's types, then run: specman run");
+        sb.AppendLine("using Specman.Testing;");
+        sb.AppendLine("using Xunit;");
+        sb.AppendLine();
+        sb.AppendLine($"public class {className}");
+        sb.AppendLine("{");
+        foreach (var (id, description) in targets)
+        {
+            var method = "Verify_" + Sanitize(id);
+            sb.AppendLine($"    // {description}");
+            sb.AppendLine("    [Fact]");
+            sb.AppendLine($"    [SpecificationTest(\"{id}\")]");
+            sb.AppendLine($"    public void {method}()");
+            sb.AppendLine("    {");
+            sb.AppendLine("        // Arrange");
+            sb.AppendLine();
+            sb.AppendLine("        // Act");
+            sb.AppendLine();
+            sb.AppendLine("        // Assert");
+            sb.AppendLine($"        Assert.Fail(\"TODO: implement verification for {id} — {description}\");");
+            sb.AppendLine("    }");
+            sb.AppendLine();
+        }
+        sb.AppendLine("}");
+        return sb.ToString().TrimEnd();
+    }
+
+    private static string Sanitize(string id) =>
+        new string(id.Select(c => char.IsLetterOrDigit(c) ? c : '_').ToArray()).Trim('_');
+}
+
+/// <summary>Tolerant extraction of JSON objects / code fences from model output.</summary>
+public static class JsonExtraction
+{
+    public static string? ExtractObject(string text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return null;
+        var start = text.IndexOf('{');
+        var end = text.LastIndexOf('}');
+        if (start < 0 || end <= start) return null;
+        return text[start..(end + 1)];
+    }
+
+    public static string? ExtractCodeBlock(string text)
+    {
+        var start = text.IndexOf("```", StringComparison.Ordinal);
+        if (start < 0) return null;
+        var nl = text.IndexOf('\n', start);
+        if (nl < 0) return null;
+        var end = text.IndexOf("```", nl, StringComparison.Ordinal);
+        if (end < 0) return null;
+        return text[(nl + 1)..end].Trim();
+    }
+}

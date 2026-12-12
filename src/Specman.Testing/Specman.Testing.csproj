@@ -4,6 +4,9 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <RootNamespace>Specman.Testing</RootNamespace>
-    <Description>Attribute for associating .NET tests with specification requirements and acceptance criteria.</Description>
+    <PackageId>Specman.Testing</PackageId>
+    <Version>1.0.0</Version>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <Description>Associate .NET tests with Specman specification requirements and acceptance criteria via [SpecificationTest].</Description>
   </PropertyGroup>
 </Project>

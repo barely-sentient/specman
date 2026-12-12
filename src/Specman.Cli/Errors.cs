@@ -2,6 +2,7 @@ using System.Text.Json;
 using Microsoft.AspNetCore.Diagnostics;
 using Microsoft.AspNetCore.Mvc;
 using Specman.Core;
+using Specman.Core.Ai;
 
 namespace Specman.Cli;
 
@@ -21,6 +22,18 @@ public sealed class SpecmanExceptionHandler : IExceptionHandler
                 title: "Not found",
                 detail: n.Message,
                 type: "urn:specman:not-found",
+                extensions: new Dictionary<string, object?> { ["traceId"] = traceId }),
+            AiNotConfiguredException a => Results.Problem(
+                statusCode: StatusCodes.Status400BadRequest,
+                title: "AI provider not configured",
+                detail: a.Message,
+                type: "urn:specman:ai-not-configured",
+                extensions: new Dictionary<string, object?> { ["traceId"] = traceId }),
+            AiProviderException a => Results.Problem(
+                statusCode: StatusCodes.Status502BadGateway,
+                title: "AI provider error",
+                detail: a.Message,
+                type: "urn:specman:ai-provider-error",
                 extensions: new Dictionary<string, object?> { ["traceId"] = traceId }),
             JsonException => Results.Problem(
                 statusCode: StatusCodes.Status400BadRequest,

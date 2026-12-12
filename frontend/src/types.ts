@@ -158,6 +158,29 @@ export interface Report {
   testProjects: string[];
 }
 
+export interface AiStatus {
+  enabled: boolean;
+  provider: string;
+  model?: string | null;
+  baseUrl?: string | null;
+  configured: boolean;
+  reachable: boolean;
+  message: string;
+  models: string[];
+  guidance: string;
+}
+
+export interface AiDraftRequirement {
+  title: string;
+  description: string;
+  criteria: string[];
+}
+
+export interface AiTestSuggestion {
+  code: string;
+  source: string;
+}
+
 export const STATE_LABELS: Record<string, string> = {
   notCovered: "Not covered",
   notRun: "Not run",

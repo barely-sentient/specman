@@ -1,5 +1,8 @@
 using System.ComponentModel.DataAnnotations;
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using Specman.Core;
+using Specman.Core.Ai;
 
 namespace Specman.Cli;
 
@@ -14,6 +17,13 @@ public sealed record SaveSpecRequest(
 
 public sealed record RunRequest;
 public sealed record ManualConfirmRequest(bool Confirmed, string? ConfirmedBy);
+
+public sealed record AiConfigRequest(bool Enabled, string Provider, string? Model, string? BaseUrl, string? ApiKeyEnv);
+public sealed record AiChatRequest(List<AiMessageDto> Messages);
+public sealed record AiMessageDto(string Role, string Content);
+public sealed record AiSuggestCriteriaRequest(string SpecId, string RequirementId);
+public sealed record AiDraftRequest(string Prompt, string? SpecId);
+public sealed record AiSuggestTestsRequest(string SpecId, string RequirementId);
 
 /// <summary>
 /// Thin HTTP layer over Specman.Core services (per Savo dotnet-http: DTOs in/out,
@@ -127,6 +137,74 @@ public static class SpecmanApi
             var run = await runner.RunAllAsync(ct);
             return TypedResults.Ok(run);
         }).WithName("RunTests");
+
+        // ---- AI assistance (provider configured in .specman/ai.json / SPECMAN_AI_* env) ----
+
+        api.MapGet("/ai/status", async (WorkspaceService ws, HttpClient http, CancellationToken ct) =>
+            TypedResults.Ok(await AiService.Create(ws, http).GetStatusAsync(ct)))
+            .WithName("AiStatus");
+
+        api.MapGet("/ai/models", async (WorkspaceService ws, HttpClient http, CancellationToken ct) =>
+            TypedResults.Ok(await AiService.Create(ws, http).ListModelsAsync(ct)))
+            .WithName("AiModels");
+
+        api.MapPut("/ai/config", (AiConfigRequest req, WorkspaceService ws) =>
+        {
+            var config = new AiConfig
+            {
+                Enabled = req.Enabled,
+                Provider = req.Provider,
+                Model = req.Model,
+                BaseUrl = req.BaseUrl,
+                ApiKeyEnv = req.ApiKeyEnv,
+            };
+            _ = AiPresets.For(config.Provider); // validates provider name (AiNotConfigured -> 400)
+            config.Save(ws.RootDir);
+            return TypedResults.Ok(new { config.Provider, config.Model, config.BaseUrl, config.Enabled });
+        }).WithName("SaveAiConfig");
+
+        api.MapPost("/ai/chat", async (AiChatRequest req, WorkspaceService ws, HttpClient http, CancellationToken ct) =>
+        {
+            var reply = await AiService.Create(ws, http).ChatAsync(
+                req.Messages.Select(m => new AiChatMessage(m.Role, m.Content)).ToList(), ct);
+            return TypedResults.Ok(new { reply });
+        }).WithName("AiChat");
+
+        api.MapPost("/ai/suggest-criteria", async (AiSuggestCriteriaRequest req, WorkspaceService ws, HttpClient http, CancellationToken ct) =>
+        {
+            var criteria = await AiService.Create(ws, http).SuggestCriteriaAsync(req.SpecId, req.RequirementId, ct);
+            return TypedResults.Ok(new { criteria });
+        }).WithName("AiSuggestCriteria");
+
+        api.MapPost("/ai/draft-requirement", async (AiDraftRequest req, WorkspaceService ws, HttpClient http, CancellationToken ct) =>
+        {
+            var draft = await AiService.Create(ws, http).DraftRequirementAsync(req.Prompt, req.SpecId, ct);
+            return TypedResults.Ok(draft);
+        }).WithName("AiDraftRequirement");
+
+        api.MapPost("/ai/suggest-tests", async (AiSuggestTestsRequest req, WorkspaceService ws, HttpClient http, CancellationToken ct) =>
+        {
+            var suggestion = await AiService.Create(ws, http).SuggestTestsAsync(req.SpecId, req.RequirementId, ct);
+            return TypedResults.Ok(suggestion);
+        }).WithName("AiSuggestTests");
+
+        api.MapPost("/ai/explain-failures", async (WorkspaceService ws, HttpClient http, CancellationToken ct) =>
+        {
+            var explanation = await AiService.Create(ws, http).ExplainFailuresAsync(ct);
+            return TypedResults.Ok(new { explanation });
+        }).WithName("AiExplainFailures");
+
+        // ---- MCP over HTTP (same handler as the stdio `specman mcp` transport) ----
+
+        api.MapPost("/mcp", async (JsonElement body, WorkspaceService ws, HttpClient http, CancellationToken ct) =>
+        {
+            var handler = new McpHandler(ws, () => AiService.Create(ws, http));
+            var request = JsonNode.Parse(body.GetRawText()) as JsonObject
+                ?? throw new JsonException("MCP request must be a JSON object.");
+            var response = await handler.HandleAsync(request, ct);
+            if (response is null) return Results.Accepted();
+            return Results.Json(response);
+        }).WithName("McpHttp");
     }
 
     private static SpecSummary ToSummary(SpecDocument doc)

@@ -1,8 +1,36 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { Report, SpecDocument, SpecSummary } from "../types";
+import type { AiDraftRequirement, Report, SpecDocument, SpecSummary } from "../types";
 import { api } from "../api";
 import { Editor } from "../features/editor/Editor";
 import { ReportView } from "../features/report/ReportView";
+import { AiPanel } from "../features/ai/AiPanel";
+
+function nextRequirementId(doc: SpecDocument): string {
+  const words = doc.id.split("-").filter(Boolean);
+  const prefix = words.length <= 1
+    ? (words[0] ?? "SPEC").slice(0, 4).toUpperCase()
+    : words.map((w) => (w[0] ?? "").toUpperCase()).join("");
+  let max = 0;
+  const walk = (nodes: SpecDocument["nodes"]) => {
+    for (const n of nodes) {
+      if (n.type === "requirement") {
+        const m = new RegExp(`^${prefix}-(\\d+)$`, "i").exec(n.id);
+        if (m) max = Math.max(max, parseInt(m[1] ?? "0", 10));
+      } else walk(n.children);
+    }
+  };
+  walk(doc.nodes);
+  return `${prefix}-${String(max + 1).padStart(3, "0")}`;
+}
+
+function nextCriterionId(reqId: string, existing: string[]): string {
+  const used = new Set(existing.map((id) => id.slice(reqId.length + 1).toUpperCase()));
+  for (let code = 65; code <= 90; code++) {
+    const ch = String.fromCharCode(code);
+    if (!used.has(ch)) return `${reqId}-${ch}`;
+  }
+  return `${reqId}-${existing.length + 1}`;
+}
 
 type View = "document" | "report";
 type SaveState = "idle" | "saving" | "saved" | "error";
@@ -21,6 +49,7 @@ export function App() {
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [armedDeleteSpec, setArmedDeleteSpec] = useState<string | null>(null);
+  const [aiOpen, setAiOpen] = useState(false);
 
   const docRef = useRef<SpecDocument | null>(null);
   const saveTimer = useRef<number | undefined>(undefined);
@@ -172,6 +201,53 @@ export function App() {
     }
   }
 
+  function applyCriteria(requirementId: string, descriptions: string[]) {
+    const current = docRef.current;
+    if (!current || descriptions.length === 0) return;
+    const next = structuredClone(current) as SpecDocument;
+    const findReq = (nodes: SpecDocument["nodes"]): SpecDocument["nodes"][number] | null => {
+      for (const n of nodes) {
+        if (n.type === "requirement" && n.id === requirementId) return n;
+        if (n.type === "group") { const f = findReq(n.children); if (f) return f; }
+      }
+      return null;
+    };
+    const req = findReq(next.nodes);
+    if (req?.type !== "requirement") return;
+    for (const description of descriptions) {
+      req.acceptanceCriteria.push({
+        id: nextCriterionId(req.id, req.acceptanceCriteria.map((c) => c.id)),
+        description,
+      });
+    }
+    handleChange(next);
+  }
+
+  function insertDraft(draft: AiDraftRequirement) {
+    const current = docRef.current;
+    if (!current || !draft.title) return;
+    const next = structuredClone(current) as SpecDocument;
+    const reqId = nextRequirementId(next);
+    const req: Extract<SpecDocument["nodes"][number], { type: "requirement" }> = {
+      type: "requirement",
+      id: reqId,
+      title: draft.title,
+      description: draft.description ?? "",
+      verificationMode: "automated",
+      acceptanceCriteria: [],
+    };
+    for (const description of draft.criteria)
+      req.acceptanceCriteria.push({
+        id: nextCriterionId(reqId, req.acceptanceCriteria.map((c) => c.id)),
+        description,
+      });
+    const firstGroup = next.nodes.find((n) => n.type === "group");
+    if (firstGroup?.type === "group") firstGroup.children.push(req);
+    else next.nodes.push(req);
+    handleChange(next);
+    setBanner({ kind: "ok", text: `Inserted drafted requirement ${reqId}. It autosaves like any other edit.` });
+  }
+
   function openRequirement(specId: string, requirementId: string) {
     setView("document");
     if (doc?.id !== specId) {
@@ -235,6 +311,9 @@ export function App() {
             <button className={view === "document" ? "active" : ""} onClick={() => setView("document")} role="tab" aria-selected={view === "document"}>Document</button>
             <button className={view === "report" ? "active" : ""} onClick={() => { setView("report"); void refreshReport(); }} role="tab" aria-selected={view === "report"}>Report</button>
           </div>
+          <button className={`btn-ghost ${aiOpen ? "active-toggle" : ""}`} onClick={() => setAiOpen((v) => !v)} aria-pressed={aiOpen}>
+            AI assistant
+          </button>
           <button className="btn-primary" onClick={() => void runTests()} disabled={running}>
             {running ? "Running…" : "▶ Run tests"}
           </button>
@@ -265,6 +344,14 @@ export function App() {
           )}
         </div>
       </main>
+      {aiOpen && doc && (
+        <AiPanel
+          doc={doc}
+          onClose={() => setAiOpen(false)}
+          onApplyCriteria={applyCriteria}
+          onInsertDraft={insertDraft}
+        />
+      )}
     </div>
   );
 }

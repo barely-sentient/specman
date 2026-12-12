@@ -1,0 +1,357 @@
+using System.Diagnostics;
+using System.Net.Http.Headers;
+using System.Text;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+
+namespace Specman.Core.Ai;
+
+public sealed record AiChatMessage(string Role, string Content);
+
+public interface IAiProvider
+{
+    string Name { get; }
+    Task<string> ChatAsync(IReadOnlyList<AiChatMessage> messages, CancellationToken ct = default);
+    Task<IReadOnlyList<string>> ListModelsAsync(CancellationToken ct = default);
+}
+
+public interface IProcessRunner
+{
+    Task<string> RunAsync(string fileName, IReadOnlyList<string> arguments, string workingDirectory, CancellationToken ct = default);
+}
+
+public sealed class SystemProcessRunner : IProcessRunner
+{
+    /// <summary>
+    /// Resolve a command name to something Process.Start can launch without a shell.
+    /// Windows npm shims (.cmd/.ps1, e.g. the `opencode` npm package) cannot be started
+    /// directly: .exe runs as-is, .ps1 runs via powershell -File, .cmd via cmd.exe /c.
+    /// </summary>
+    public static (string FileName, string[] PrefixArgs) Resolve(string fileName, IReadOnlyList<string> pathDirs, bool isWindows)
+    {
+        if (!isWindows || fileName.Contains('/') || fileName.Contains('\\'))
+            return (fileName, Array.Empty<string>());
+
+        foreach (var dir in pathDirs)
+        {
+            if (string.IsNullOrWhiteSpace(dir)) continue;
+            var d = dir.Trim('"');
+            var exe = Path.Combine(d, fileName + ".exe");
+            if (File.Exists(exe)) return (exe, Array.Empty<string>());
+            var ps1 = Path.Combine(d, fileName + ".ps1");
+            if (File.Exists(ps1)) return ("powershell", new[] { "-NoProfile", "-NonInteractive", "-File", ps1 });
+            var cmd = Path.Combine(d, fileName + ".cmd");
+            if (File.Exists(cmd))
+            {
+                var comSpec = Environment.GetEnvironmentVariable("ComSpec");
+                return (string.IsNullOrWhiteSpace(comSpec) ? "cmd.exe" : comSpec, new[] { "/c", cmd });
+            }
+        }
+        return (fileName, Array.Empty<string>());
+    }
+
+    public async Task<string> RunAsync(string fileName, IReadOnlyList<string> arguments, string workingDirectory, CancellationToken ct = default)
+    {
+        var pathDirs = (Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator);
+        var (resolved, prefix) = Resolve(fileName, pathDirs, OperatingSystem.IsWindows());
+        var psi = new ProcessStartInfo(resolved)
+        {
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            WorkingDirectory = workingDirectory,
+        };
+        foreach (var a in prefix) psi.ArgumentList.Add(a);
+        foreach (var a in arguments) psi.ArgumentList.Add(a);
+        Process proc;
+        try { proc = Process.Start(psi) ?? throw new AiProviderException($"Could not start '{fileName}'."); }
+        catch (Exception ex) when (ex is not AiProviderException)
+        {
+            throw new AiProviderException($"Could not start '{fileName}': {ex.Message} Is it installed and on PATH?");
+        }
+        using (proc)
+        {
+            var outTask = proc.StandardOutput.ReadToEndAsync(ct);
+            var errTask = proc.StandardError.ReadToEndAsync(ct);
+            await proc.WaitForExitAsync(ct);
+            var stdout = await outTask;
+            var stderr = await errTask;
+            if (proc.ExitCode != 0)
+                throw new AiProviderException($"'{fileName}' exited {proc.ExitCode}: {(stderr.Length > 500 ? stderr[^500..] : stderr)}");
+            return stdout;
+        }
+    }
+}
+
+/// <summary>Factory turning an <see cref="AiConfig"/> into a concrete provider.</summary>
+public static class AiProviderFactory
+{
+    public static IAiProvider Create(AiConfig config, HttpClient? http = null, IProcessRunner? runner = null, string? workingDirectory = null)
+    {
+        var preset = AiPresets.For(config.Provider);
+        var client = http ?? new HttpClient { Timeout = TimeSpan.FromMinutes(5) };
+        var baseUrl = config.EffectiveBaseUrl();
+
+        return config.Provider.ToLowerInvariant() switch
+        {
+            "ollama" => new OllamaProvider(client, baseUrl, config.Model),
+            "opencode-cli" => new OpenCodeCliProvider(runner ?? new SystemProcessRunner(), config.Model, workingDirectory ?? Directory.GetCurrentDirectory()),
+            "openai-compatible" when string.IsNullOrWhiteSpace(baseUrl) =>
+                throw new AiNotConfiguredException(preset.Guidance),
+            _ => new OpenAiCompatibleProvider(client, baseUrl, config.Model, config.ResolveApiKey(),
+                preset.ModelsUrl, preset.IsOpenCodeGoFamily, config.Provider),
+        };
+    }
+
+    public static bool IsOnPath(string binary)
+    {
+        var pathVar = Environment.GetEnvironmentVariable("PATH") ?? "";
+        foreach (var dir in pathVar.Split(Path.PathSeparator))
+        {
+            if (string.IsNullOrWhiteSpace(dir)) continue;
+            var candidate = Path.Combine(dir.Trim('"'), binary);
+            if (File.Exists(candidate)) return true;
+            if (OperatingSystem.IsWindows() && File.Exists(candidate + ".exe")) return true;
+            if (OperatingSystem.IsWindows() && File.Exists(candidate + ".ps1")) return true;
+            if (OperatingSystem.IsWindows() && File.Exists(candidate + ".cmd")) return true;
+        }
+        return false;
+    }
+}
+
+internal static class AiHttp
+{
+    public static async Task<JsonElement> SendJsonAsync(HttpClient client, HttpMethod method, string url, object? body, string? apiKey, bool goFamily, CancellationToken ct)
+    {
+        using var req = new HttpRequestMessage(method, url);
+        req.Headers.UserAgent.ParseAdd("specman/1.0");
+        if (goFamily)
+            req.Headers.TryAddWithoutValidation("x-opencode-session", Environment.MachineName + "-specman");
+        if (!string.IsNullOrWhiteSpace(apiKey))
+            req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey);
+        if (body is not null)
+            req.Content = new StringContent(JsonSerializer.Serialize(body), Encoding.UTF8, "application/json");
+
+        HttpResponseMessage res;
+        try { res = await client.SendAsync(req, ct); }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
+        {
+            throw new AiProviderException($"Could not reach AI provider at {url}: {ex.Message}");
+        }
+        using (res)
+        {
+            var text = await res.Content.ReadAsStringAsync(ct);
+            if (!res.IsSuccessStatusCode)
+                throw new AiProviderException($"AI provider returned {(int)res.StatusCode} {res.ReasonPhrase}: {(text.Length > 400 ? text[..400] : text)}");
+            try { return JsonSerializer.Deserialize<JsonElement>(text); }
+            catch (JsonException) { throw new AiProviderException($"AI provider returned a non-JSON response from {url}."); }
+        }
+    }
+
+    public static string? GetString(JsonElement el, params string[] path)
+    {
+        var cur = el;
+        foreach (var p in path)
+        {
+            if (cur.ValueKind != JsonValueKind.Object || !cur.TryGetProperty(p, out cur)) return null;
+        }
+        return cur.ValueKind == JsonValueKind.String ? cur.GetString() : null;
+    }
+}
+
+/// <summary>Ollama native API: POST /api/chat, GET /api/tags.</summary>
+public sealed class OllamaProvider : IAiProvider
+{
+    private readonly HttpClient _http;
+    private readonly string _baseUrl;
+    private readonly string? _model;
+
+    public OllamaProvider(HttpClient http, string baseUrl, string? model)
+    {
+        _http = http; _baseUrl = baseUrl.TrimEnd('/'); _model = model;
+    }
+
+    public string Name => "ollama";
+
+    public async Task<string> ChatAsync(IReadOnlyList<AiChatMessage> messages, CancellationToken ct = default)
+    {
+        var model = await ResolveModelAsync(ct);
+        var body = new
+        {
+            model,
+            stream = false,
+            messages = messages.Select(m => new { role = m.Role, content = m.Content }).ToArray(),
+        };
+        var res = await AiHttp.SendJsonAsync(_http, HttpMethod.Post, $"{_baseUrl}/api/chat", body, null, false, ct);
+        return AiHttp.GetString(res, "message", "content")
+            ?? throw new AiProviderException("Ollama response had no message.content.");
+    }
+
+    public async Task<IReadOnlyList<string>> ListModelsAsync(CancellationToken ct = default)
+    {
+        var res = await AiHttp.SendJsonAsync(_http, HttpMethod.Get, $"{_baseUrl}/api/tags", null, null, false, ct);
+        var models = new List<string>();
+        if (res.TryGetProperty("models", out var arr))
+            foreach (var m in arr.EnumerateArray())
+            {
+                var name = AiHttp.GetString(m, "name");
+                if (!string.IsNullOrWhiteSpace(name)) models.Add(name);
+            }
+        return models;
+    }
+
+    private async Task<string> ResolveModelAsync(CancellationToken ct)
+    {
+        if (!string.IsNullOrWhiteSpace(_model)) return _model;
+        var models = await ListModelsAsync(ct);
+        return models.FirstOrDefault()
+            ?? throw new AiNotConfiguredException("No model configured and Ollama has no pulled models. Run `ollama pull llama3.1` or set SPECMAN_AI_MODEL.");
+    }
+}
+
+/// <summary>OpenAI-compatible chat completions (OpenAI, OpenCode Go/Zen, LM Studio, llama.cpp, …).</summary>
+public sealed class OpenAiCompatibleProvider : IAiProvider
+{
+    private readonly HttpClient _http;
+    private readonly string _baseUrl;
+    private readonly string? _model;
+    private readonly string? _apiKey;
+    private readonly string? _modelsUrl;
+    private readonly bool _goFamily;
+    private readonly string _name;
+
+    public OpenAiCompatibleProvider(HttpClient http, string baseUrl, string? model, string? apiKey, string? modelsUrl, bool goFamily, string name)
+    {
+        _http = http; _baseUrl = baseUrl.TrimEnd('/'); _model = model; _apiKey = apiKey;
+        _modelsUrl = modelsUrl; _goFamily = goFamily; _name = name;
+    }
+
+    public string Name => _name;
+
+    public async Task<string> ChatAsync(IReadOnlyList<AiChatMessage> messages, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(_model))
+            throw new AiNotConfiguredException($"No model configured for provider '{_name}'. Set model in .specman/ai.json or SPECMAN_AI_MODEL (see GET /api/v1/ai/models).");
+        var body = new
+        {
+            model = _model,
+            stream = false,
+            temperature = 0.2,
+            messages = messages.Select(m => new { role = m.Role, content = m.Content }).ToArray(),
+        };
+        var res = await AiHttp.SendJsonAsync(_http, HttpMethod.Post, $"{_baseUrl}/chat/completions", body, _apiKey, _goFamily, ct);
+        var content = AiHttp.GetString(res, "choices", "") ?? ExtractContent(res);
+        return content ?? throw new AiProviderException("Provider response had no choices[0].message.content.");
+    }
+
+    private static string? ExtractContent(JsonElement res)
+    {
+        try
+        {
+            var content = res.GetProperty("choices")[0].GetProperty("message").GetProperty("content");
+            if (content.ValueKind == JsonValueKind.String) return content.GetString();
+            if (content.ValueKind == JsonValueKind.Array)
+                return string.Concat(content.EnumerateArray()
+                    .Select(p => p.TryGetProperty("text", out var t) && t.ValueKind == JsonValueKind.String ? t.GetString() : "")
+                    .Where(s => !string.IsNullOrWhiteSpace(s)));
+        }
+        catch (Exception) { }
+        return null;
+    }
+
+    public async Task<IReadOnlyList<string>> ListModelsAsync(CancellationToken ct = default)
+    {
+        var url = _modelsUrl ?? $"{_baseUrl}/models";
+        var res = await AiHttp.SendJsonAsync(_http, HttpMethod.Get, url, null, _apiKey, _goFamily, ct);
+        var models = new List<string>();
+        if (res.TryGetProperty("data", out var arr))
+            foreach (var m in arr.EnumerateArray())
+            {
+                var id = AiHttp.GetString(m, "id");
+                if (!string.IsNullOrWhiteSpace(id)) models.Add(id);
+            }
+        return models;
+    }
+}
+
+/// <summary>
+/// Runs the locally installed OpenCode CLI headlessly (`opencode run`), reusing the
+/// user's own OpenCode authentication — including an OpenCode Go subscription —
+/// without Specman ever seeing a key.
+/// </summary>
+public sealed class OpenCodeCliProvider : IAiProvider
+{
+    private static readonly Regex ModelPattern = new("^[A-Za-z0-9][A-Za-z0-9._:/-]*$", RegexOptions.Compiled);
+    private readonly IProcessRunner _runner;
+    private readonly string? _model;
+    private readonly string _workingDirectory;
+
+    public OpenCodeCliProvider(IProcessRunner runner, string? model, string workingDirectory)
+    {
+        _runner = runner; _model = model; _workingDirectory = workingDirectory;
+    }
+
+    public string Name => "opencode-cli";
+
+    public async Task<string> ChatAsync(IReadOnlyList<AiChatMessage> messages, CancellationToken ct = default)
+    {
+        if (!string.IsNullOrWhiteSpace(_model) && !ModelPattern.IsMatch(_model))
+            throw new AiNotConfiguredException($"Invalid model name '{_model}'. Use provider/model form, e.g. opencode-go/kimi-k3.");
+
+        var prompt = new StringBuilder();
+        foreach (var m in messages)
+        {
+            if (m.Role == "system") prompt.AppendLine($"SYSTEM: {m.Content}\n");
+            else if (m.Role == "assistant") prompt.AppendLine($"ASSISTANT: {m.Content}\n");
+            else prompt.AppendLine(m.Content);
+        }
+        prompt.AppendLine("\nReply directly to the last user request. Do not modify any files; this is a read-only question.");
+
+        var args = new List<string> { "run", "--format", "json", "--pure" };
+        if (!string.IsNullOrWhiteSpace(_model)) { args.Add("--model"); args.Add(_model); }
+        args.Add(prompt.ToString().Trim());
+
+        var stdout = await _runner.RunAsync("opencode", args, _workingDirectory, ct);
+        return ParseTextEvents(stdout);
+    }
+
+    public Task<IReadOnlyList<string>> ListModelsAsync(CancellationToken ct = default) =>
+        // Model listing via CLI: `opencode models` prints provider/model lines; best effort.
+        _runner.RunAsync("opencode", new[] { "models" }, _workingDirectory, ct)
+            .ContinueWith(t =>
+            {
+                if (t.IsFaulted) return (IReadOnlyList<string>)Array.Empty<string>();
+                return (IReadOnlyList<string>)t.Result
+                    .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                    .Where(l => l.Contains('/'))
+                    .ToArray();
+            }, ct);
+
+    /// <summary>Extract assistant text from `opencode run --format json` event lines (tolerant of shape drift).</summary>
+    public static string ParseTextEvents(string stdout)
+    {
+        var sb = new StringBuilder();
+        foreach (var line in stdout.Split('\n', StringSplitOptions.RemoveEmptyEntries))
+        {
+            var trimmed = line.Trim();
+            if (!trimmed.StartsWith('{')) continue;
+            try
+            {
+                var el = JsonSerializer.Deserialize<JsonElement>(trimmed);
+                var type = AiHttp.GetString(el, "type");
+                string? text = null;
+                if (el.TryGetProperty("part", out var part))
+                {
+                    var partType = AiHttp.GetString(part, "type");
+                    if (partType is null or "text") text = AiHttp.GetString(part, "text");
+                }
+                if (text is null && type == "text") text = AiHttp.GetString(el, "text");
+                if (!string.IsNullOrEmpty(text)) sb.Append(text);
+            }
+            catch (JsonException) { /* skip non-JSON noise lines */ }
+        }
+        var result = sb.ToString().Trim();
+        return result.Length > 0 ? result : stdout.Trim();
+    }
+}

@@ -103,6 +103,32 @@ public class ApiTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task AiStatus_RespondsWithProviderInfo()
+    {
+        var res = await _client.GetAsync("/api/v1/ai/status");
+        res.EnsureSuccessStatusCode();
+        using var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync());
+        Assert.Equal("ollama", doc.RootElement.GetProperty("provider").GetString());
+        Assert.True(doc.RootElement.TryGetProperty("guidance", out _));
+    }
+
+    [Fact]
+    public async Task McpHttp_InitializeAndToolsList()
+    {
+        var init = await _client.PostAsync("/api/v1/mcp",
+            Json("""{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}"""));
+        init.EnsureSuccessStatusCode();
+        Assert.Contains("specman", await init.Content.ReadAsStringAsync());
+
+        var tools = await _client.PostAsync("/api/v1/mcp",
+            Json("""{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}"""));
+        tools.EnsureSuccessStatusCode();
+        var body = await tools.Content.ReadAsStringAsync();
+        Assert.Contains("add_criteria", body);
+        Assert.Contains("run_tests", body);
+    }
+
+    [Fact]
     public async Task Root_ReturnsEditorHtml()
     {
         var res = await _client.GetAsync("/");
