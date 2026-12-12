@@ -274,7 +274,17 @@ dotnet pack src/Specman.Cli -c Release -p:BuildFrontend=true -o ./pkg
 - **Push a `v*` tag** (e.g. `v1.2.0`) → version comes from the tag, publish runs automatically.
 - **Manual dry run:** Actions → *Publish to NuGet* → Run workflow (packs + uploads artifacts; tick *publish* only when you mean it).
 
-One-time setup: create an API key at nuget.org (scope: push new packages for `Specman` + `Specman.Testing`) and store it as the **`NUGET_API_KEY`** repository secret. Until that secret exists, tagged runs will pack and test everything, then fail at the push step — nothing broken, just unpublished.
+Publishing uses [**NuGet Trusted Publishing**](https://learn.microsoft.com/nuget/create-packages/publish-a-package#trusted-publishing) — GitHub Actions exchanges a short-lived OIDC token for a scoped, temporary API key. **No long-lived API key is stored anywhere.** One-time setup:
+
+1. On nuget.org, go to your profile → **Trusted Publishing** → add a policy with exactly:
+   - **Username:** your nuget.org username (the packages' owner)
+   - **Repository Owner:** `barely-sentient`
+   - **Repository Name:** `specman`
+   - **Workflow Name:** `publish-nuget.yml` (the workflow *file name* only — it must match exactly)
+   - **Environment Name:** *(leave blank — the workflow doesn't use a GitHub Environment)*
+2. In this repo: Settings → Secrets and variables → Actions → add **`NUGET_USER`** = your nuget.org username.
+
+That's it. The workflow requests `id-token: write`, runs `NuGet/login-action` with `NUGET_USER`, and pushes both packages with the temporary key it gets back. Until the profile + secret exist, tagged runs will build/test/pack/upload artifacts successfully and then fail at the login step — nothing broken, just unpublished. (First publish also reserves the package IDs `Specman` and `Specman.Testing` under your account.)
 
 ## Honest limitations
 

@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       publish:
-        description: "Push packages to nuget.org (requires NUGET_API_KEY secret)"
+        description: "Push packages to nuget.org via Trusted Publishing (requires NUGET_USER secret + trusted publishing profile)"
         type: boolean
         default: false
       version:
@@ -17,6 +17,7 @@ on:
 
 permissions:
   contents: read
+  id-token: write  # required for NuGet Trusted Publishing (OIDC)
 
 jobs:
   publish:
@@ -82,7 +83,19 @@ jobs:
           name: specman-win-x64-exe
           path: single-exe/specman.exe
 
+      # NuGet Trusted Publishing: exchange the workflow's OIDC token for a short-lived,
+      # package-scoped API key. Requires a Trusted Publishing profile on nuget.org bound to
+      # this repo + workflow file, and the NUGET_USER secret (nuget.org username). No stored API key.
+      - name: NuGet login (Trusted Publishing)
+        if: github.ref_type == 'tag' || inputs.publish
+        id: nuget-login
+        uses: NuGet/login-action@v2
+        with:
+          nuget-org-user: ${{ secrets.NUGET_USER }}
+
       - name: Push to NuGet.org
         if: github.ref_type == 'tag' || inputs.publish
+        env:
+          NUGET_API_KEY: ${{ steps.nuget-login.outputs.nuget-api-key }}
         shell: bash
-        run: dotnet nuget push pkg/*.nupkg --api-key "${{ secrets.NUGET_API_KEY }}" --source https://api.nuget.org/v3/index.json --skip-duplicate --non-interactive
+        run: dotnet nuget push pkg/*.nupkg --api-key "$NUGET_API_KEY" --source https://api.nuget.org/v3/index.json --skip-duplicate --non-interactive
