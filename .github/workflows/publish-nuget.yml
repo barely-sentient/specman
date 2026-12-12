@@ -101,5 +101,5 @@ jobs:
         run: |
           for f in pkg/*.nupkg; do
             echo "Pushing $f"
-            dotnet nuget push "$f" --api-key "$NUGET_API_KEY" --source https://api.nuget.org/v3/index.json --skip-duplicate --non-interactive
+            dotnet nuget push "$f" --api-key "$NUGET_API_KEY" --source https://api.nuget.org/v3/index.json --skip-duplicate
           done
